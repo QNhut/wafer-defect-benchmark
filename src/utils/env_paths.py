@@ -1,7 +1,17 @@
+from collections import deque
 import os
 from pathlib import Path
 from typing import Optional, Tuple
 import yaml
+
+_SKIP_SEARCH_DIRS = {
+    "images",
+    "labels",
+    "annotations",
+    ".git",
+    "__pycache__",
+    ".ipynb_checkpoints",
+}
 
 
 def detect_environment() -> str:
@@ -20,65 +30,131 @@ def _is_valid_clean_dir(p: Path) -> bool:
     )
 
 
+def _find_valid_clean_dir_under(root: Path, max_depth: int = 5) -> Optional[Path]:
+    """BFS tìm thư mục clean_v3 hợp lệ bên dưới `root` (bỏ qua images/labels để nhanh)."""
+    if not root.is_dir():
+        return None
+
+    queue = deque([(root, 0)])
+    while queue:
+        cur, depth = queue.popleft()
+        if _is_valid_clean_dir(cur):
+            return cur.resolve()
+        if depth >= max_depth:
+            continue
+        try:
+            children = sorted(cur.iterdir())
+        except OSError:
+            continue
+        for sub in children:
+            if sub.is_dir() and sub.name not in _SKIP_SEARCH_DIRS:
+                queue.append((sub, depth + 1))
+    return None
+
+
+def _load_paths_cfg(paths_cfg_path: str) -> dict:
+    cfg_path = Path(paths_cfg_path)
+    if not cfg_path.is_file():
+        repo_cfg = Path(__file__).resolve().parents[2] / paths_cfg_path
+        if repo_cfg.is_file():
+            cfg_path = repo_cfg
+    if cfg_path.is_file():
+        with open(cfg_path, encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+    return {}
+
+
+def _format_kaggle_input_hint(kaggle_in: Path) -> str:
+    if not kaggle_in.is_dir():
+        return ""
+    found_dirs = []
+    try:
+        for p in sorted(kaggle_in.iterdir()):
+            if p.is_dir():
+                found_dirs.append(str(p))
+                if p.name == "datasets":
+                    for owner in sorted(p.iterdir()):
+                        if owner.is_dir():
+                            for ds in sorted(owner.iterdir()):
+                                if ds.is_dir():
+                                    found_dirs.append(str(ds))
+    except OSError:
+        pass
+    if not found_dirs:
+        return " (Thư mục /kaggle/input đang trống — hãy kiểm tra đã Add Input dataset chưa)."
+    preview = ", ".join(found_dirs[:8])
+    return f" Các thư mục hiện có trong /kaggle/input: [{preview}]."
+
+
 def find_clean_data_root(
     explicit_root: Optional[str] = None,
     paths_cfg_path: str = "configs/paths.yaml",
 ) -> Path:
-    if explicit_root:
-        p = Path(explicit_root).expanduser().resolve()
-        if _is_valid_clean_dir(p):
-            return p
-        for sub in p.iterdir():
-            if sub.is_dir() and _is_valid_clean_dir(sub):
-                return sub
-        raise FileNotFoundError(f"Không tìm thấy dữ liệu clean_v3 hợp lệ tại: {p}")
+    # 1. Ưu tiên tham số truyền trực tiếp (--data-root hoặc explicit_root)
+    if explicit_root and str(explicit_root).strip():
+        p = Path(str(explicit_root).strip()).expanduser().resolve()
+        found = _find_valid_clean_dir_under(p, max_depth=4)
+        if found:
+            return found
+        raise FileNotFoundError(
+            f"Không tìm thấy dữ liệu clean_v3 hợp lệ (cần có images/train và "
+            f"annotations/instances_train.json) tại: {p}"
+        )
 
-    cfg = {}
-    if Path(paths_cfg_path).is_file():
-        with open(paths_cfg_path, encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+    # 2. Ưu tiên biến môi trường (được thiết lập từ Cell 1 của notebook hoặc shell)
+    env_root = (
+        os.environ.get("CLEAN_DATA_ROOT")
+        or os.environ.get("WAFER_CLEAN_DATA_ROOT")
+        or ""
+    ).strip()
+    if env_root:
+        p = Path(env_root).expanduser().resolve()
+        found = _find_valid_clean_dir_under(p, max_depth=4)
+        if found:
+            return found
+        raise FileNotFoundError(
+            f"Biến môi trường CLEAN_DATA_ROOT={p} không chứa dữ liệu clean_v3 hợp lệ "
+            "(cần có images/train và annotations/instances_train.json)."
+        )
 
+    # 3. Đọc cấu hình từ configs/paths.yaml
+    cfg = _load_paths_cfg(paths_cfg_path)
     if cfg.get("clean_data_root"):
-        p = Path(cfg["clean_data_root"]).expanduser().resolve()
-        if _is_valid_clean_dir(p):
-            return p
+        p = Path(str(cfg["clean_data_root"]).strip()).expanduser().resolve()
+        found = _find_valid_clean_dir_under(p, max_depth=4)
+        if found:
+            return found
 
-    candidates = [
+    # 4. Kiểm tra các vị trí mặc định ở Local / Colab
+    local_candidates = [
         Path("data/clean_v3"),
         Path("data/wafer_defect_clean_v3"),
         Path("/content/wafer_defect_clean_v3"),
     ]
+    for c in local_candidates:
+        found = _find_valid_clean_dir_under(c, max_depth=2)
+        if found:
+            return found
+
+    # 5. Tự động dò trong /kaggle/input (hỗ trợ cả /kaggle/input/<slug> và /kaggle/input/datasets/<owner>/<slug>/...)
     kaggle_in = Path("/kaggle/input")
     if kaggle_in.is_dir():
-        # Kaggle Dataset mounts under /kaggle/input/datasets/<owner>/<dataset-slug>.
-        candidates.extend(
-            [
-                kaggle_in
-                / "datasets"
-                / "quocnhut"
-                / "wafer-defect-clean-v3"
-                / "wafer_defect_clean_v3",
-                kaggle_in
-                / "datasets"
-                / "quocnhut"
-                / "wafer-defect-clean-v3",
-            ]
-        )
         for hint in cfg.get("kaggle_dataset_hints", []):
-            candidates.append(kaggle_in / hint)
-            candidates.append(kaggle_in / hint / "wafer_defect_clean_v3")
-        for p in sorted(kaggle_in.glob("*")):
-            candidates.append(p)
-            candidates.append(p / "wafer_defect_clean_v3")
+            found = _find_valid_clean_dir_under(kaggle_in / hint, max_depth=3)
+            if found:
+                return found
 
-    for c in candidates:
-        if _is_valid_clean_dir(c):
-            return c.resolve()
+        found = _find_valid_clean_dir_under(kaggle_in, max_depth=5)
+        if found:
+            return found
 
+    kaggle_hint = _format_kaggle_input_hint(kaggle_in)
     raise FileNotFoundError(
-        "Không tìm thấy thư mục wafer_defect_clean_v3. "
-        "Hãy truyền --data-root /kaggle/input/<ten-dataset>/wafer_defect_clean_v3 "
-        "hoặc giải nén vào data/clean_v3/."
+        "Không tìm thấy thư mục wafer_defect_clean_v3 hợp lệ "
+        "(cần có images/train và annotations/instances_train.json). "
+        "Hãy thiết lập DATA_ROOT ở Cell 1 / biến môi trường CLEAN_DATA_ROOT, "
+        "hoặc truyền --data-root /kaggle/input/<ten-dataset>/wafer_defect_clean_v3, "
+        f"hoặc giải nén vào data/clean_v3/.{kaggle_hint}"
     )
 
 
@@ -94,8 +170,11 @@ def resolve_work_roots(
         default_aug = Path("data/augmented")
         default_exp = Path("experiments")
 
-    a_dir = Path(aug_root).expanduser().resolve() if aug_root else default_aug.resolve()
-    e_dir = Path(exp_root).expanduser().resolve() if exp_root else default_exp.resolve()
+    aug_val = (aug_root or os.environ.get("AUG_DATA_ROOT") or "").strip()
+    exp_val = (exp_root or os.environ.get("EXPERIMENTS_ROOT") or "").strip()
+
+    a_dir = Path(aug_val).expanduser().resolve() if aug_val else default_aug.resolve()
+    e_dir = Path(exp_val).expanduser().resolve() if exp_val else default_exp.resolve()
     a_dir.mkdir(parents=True, exist_ok=True)
     e_dir.mkdir(parents=True, exist_ok=True)
     return a_dir, e_dir
