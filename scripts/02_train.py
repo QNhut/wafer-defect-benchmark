@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--exp-root", default=None, help="Thư mục lưu thí nghiệm")
     parser.add_argument("--epochs", type=int, default=None, help="Ghi đè số epoch (tiện test nhanh)")
     parser.add_argument("--batch", type=int, default=None, help="Ghi đè batch size")
+    parser.add_argument("--patience", type=int, default=None, help="Ghi đè số epoch early stopping (patience)")
     parser.add_argument("--skip-eval", action="store_true")
     args = parser.parse_args()
 
@@ -38,6 +39,8 @@ def main():
         model_cfg["epochs"] = args.epochs
     if args.batch is not None:
         model_cfg["batch"] = args.batch
+    if args.patience is not None:
+        model_cfg["patience"] = args.patience
 
     seed = int(base_cfg.get("seed", 42))
     seed_everything(seed)

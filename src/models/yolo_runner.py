@@ -53,9 +53,12 @@ class YoloRunner(BaseModelRunner):
         )
 
         best_src = self.run_dir / "ultralytics_train" / "weights" / "best.pt"
+        last_src = self.run_dir / "ultralytics_train" / "weights" / "last.pt"
         best_dst = self.run_dir / "weights" / "best.pt"
         best_dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(best_src, best_dst)
+        if last_src.is_file():
+            shutil.copy2(last_src, self.run_dir / "weights" / "last.pt")
         return best_dst
 
     def predict_coco(self, weights_path: Path, clean_root: Path, split: str, out_json: Path) -> Path:

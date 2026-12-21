@@ -78,6 +78,7 @@ class RcnnRunner(BaseModelRunner):
         patience = int(self.model_cfg.get("patience", 12))
         bad_epochs = 0
         best_path = self.run_dir / "weights" / "best.pth"
+        last_path = self.run_dir / "weights" / "last.pth"
         best_path.parent.mkdir(parents=True, exist_ok=True)
         history = []
 
@@ -111,10 +112,12 @@ class RcnnRunner(BaseModelRunner):
             history.append({"epoch": ep, "train_loss": round(tr_loss, 4), "val_loss": round(val_loss, 4)})
             print(f"[R-CNN] Epoch {ep:03d}/{epochs} | train_loss={tr_loss:.4f} | val_loss={val_loss:.4f}")
 
+            torch.save(model.state_dict(), last_path)
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
                 bad_epochs = 0
                 torch.save(model.state_dict(), best_path)
+                print(f"[R-CNN] -> Cập nhật best checkpoint tại epoch {ep} (val_loss={best_val_loss:.4f})")
             else:
                 bad_epochs += 1
                 if bad_epochs >= patience:
