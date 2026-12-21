@@ -1,0 +1,11 @@
+name: rtdetr_l_det
+family: rtdetr
+task: detect
+weights: rtdetr-l.pt
+imgsz: 640
+epochs: 80
+batch: 8
+lr0: 0.0002
+optimizer: AdamW
+patience: 20
+workers: 4

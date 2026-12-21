@@ -1,0 +1,16 @@
+name: aug1_d4_light
+use_offline_aug: true
+offline:
+  target_images_per_rare_class: 300
+  max_aug_per_image: 4
+  enable_copypaste: false
+  enable_anti_shortcut_224: false
+  enable_highres_crop_2048: true
+  d4_prob: 0.85
+  photometric_prob: 0.5
+online_aug:
+  d4_flip_rotate: true
+  photometric: true
+  ultralytics_mosaic: 0.0
+  ultralytics_mixup: 0.0
+  ultralytics_copy_paste: 0.0

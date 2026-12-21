@@ -1,0 +1,26 @@
+name: aug2_copypaste_scale
+use_offline_aug: true
+offline:
+  # Cân bằng các lớp hiếm (SEZ BURNT=78, PIQ PARTICLE=275, COATING BAD=287)
+  target_images_per_rare_class: 350
+  max_aug_per_image: 5
+  # Dán mask lỗi hiếm lên nền wafer khác trong train
+  enable_copypaste: true
+  copypaste_classes:
+    - SEZ BURNT
+    - PIQ PARTICLE
+    - COATING BAD
+  # Phá shortcut 224x224 của PARTICLE: dán PARTICLE lên ảnh >224 + downscale/upscale các lớp khác
+  enable_anti_shortcut_224: true
+  particle_cross_res_samples: 220
+  downscale_non_particle_samples: 250
+  # Cắt crop 640x640 quanh vết lỗi cho 5 ảnh 2048x1536 của SEZ BURNT
+  enable_highres_crop_2048: true
+  d4_prob: 0.9
+  photometric_prob: 0.6
+online_aug:
+  d4_flip_rotate: true
+  photometric: true
+  ultralytics_mosaic: 0.0
+  ultralytics_mixup: 0.0
+  ultralytics_copy_paste: 0.0

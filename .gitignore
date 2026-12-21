@@ -1,0 +1,21 @@
+# Dữ liệu & file nặng
+data/
+experiments/*
+!experiments/summary/
+*.pt
+*.pth
+*.onnx
+*.engine
+*.zip
+*.tar.gz
+
+# Python / IDE / OS
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
+wandb/
+runs/

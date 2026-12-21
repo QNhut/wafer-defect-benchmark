@@ -1,0 +1,11 @@
+name: yolov11n_det
+family: yolo
+task: detect
+weights: yolo11n.pt
+imgsz: 640
+epochs: 100
+batch: 16
+lr0: 0.005
+optimizer: AdamW
+patience: 25
+workers: 4

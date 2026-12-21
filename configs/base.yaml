@@ -1,0 +1,19 @@
+seed: 42
+imgsz: 640
+num_classes: 7
+class_names:
+  - BLOCK ETCH
+  - COATING BAD
+  - PARTICLE
+  - PIQ PARTICLE
+  - PO CONTAMINATION
+  - SCRATCH
+  - SEZ BURNT
+
+eval:
+  conf_threshold: 0.001
+  iou_nms: 0.6
+  max_det: 100
+  resolution_groups:
+    small_224: "224x224"
+    high_res_gt_224: "other"

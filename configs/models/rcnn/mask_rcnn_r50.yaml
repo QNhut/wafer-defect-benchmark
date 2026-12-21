@@ -1,0 +1,13 @@
+name: mask_rcnn_r50
+family: rcnn
+task: segment
+arch: maskrcnn_resnet50_fpn_v2
+pretrained: true
+imgsz: 640
+epochs: 40
+batch: 4
+lr: 0.0002
+weight_decay: 0.0001
+patience: 12
+workers: 2
+amp: true

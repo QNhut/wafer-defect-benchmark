@@ -1,0 +1,8 @@
+name: aug0_none
+use_offline_aug: false
+online_aug:
+  d4_flip_rotate: false
+  photometric: false
+  ultralytics_mosaic: 0.0
+  ultralytics_mixup: 0.0
+  ultralytics_copy_paste: 0.0

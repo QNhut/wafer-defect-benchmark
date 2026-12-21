@@ -1,0 +1,10 @@
+# Để null để tự động dò môi trường (Kaggle / Colab / Local).
+# Có thể ghi đè qua cờ CLI --data-root và --exp-root.
+clean_data_root: null
+aug_data_root: null
+experiments_root: null
+
+# Gợi ý tên thư mục dataset khi upload lên Kaggle Dataset
+kaggle_dataset_hints:
+  - wafer-defect-clean-v3
+  - wafer_defect_clean_v3
