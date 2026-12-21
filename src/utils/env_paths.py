@@ -50,6 +50,20 @@ def find_clean_data_root(
     ]
     kaggle_in = Path("/kaggle/input")
     if kaggle_in.is_dir():
+        # Kaggle Dataset mounts under /kaggle/input/datasets/<owner>/<dataset-slug>.
+        candidates.extend(
+            [
+                kaggle_in
+                / "datasets"
+                / "quocnhut"
+                / "wafer-defect-clean-v3"
+                / "wafer_defect_clean_v3",
+                kaggle_in
+                / "datasets"
+                / "quocnhut"
+                / "wafer-defect-clean-v3",
+            ]
+        )
         for hint in cfg.get("kaggle_dataset_hints", []):
             candidates.append(kaggle_in / hint)
             candidates.append(kaggle_in / hint / "wafer_defect_clean_v3")
