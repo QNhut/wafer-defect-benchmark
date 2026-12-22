@@ -48,6 +48,7 @@ def main():
         sg = m.get("segm", {})
         eff = m.get("efficiency", {})
         res_bb = m.get("bbox_by_res", {})
+        res_sg = m.get("segm_by_res", {})
 
         rows.append({
             "run_name": m["run_name"],
@@ -61,11 +62,17 @@ def main():
             "bbox_AR100": bb.get("AR100", 0.0),
             "segm_mAP50": sg.get("mAP50", None),
             "segm_mAP50_95": sg.get("mAP50_95", None),
+            "segm_mAP75": sg.get("mAP75", None),
+            "segm_AR100": sg.get("AR100", None),
             "SEZ_BURNT_AP50": bb.get("per_class_AP50", {}).get("SEZ BURNT", 0.0),
             "PARTICLE_AP50": bb.get("per_class_AP50", {}).get("PARTICLE", 0.0),
             "SCRATCH_AP50": bb.get("per_class_AP50", {}).get("SCRATCH", 0.0),
+            "segm_SEZ_BURNT_AP50": sg.get("per_class_AP50", {}).get("SEZ BURNT", None) if sg else None,
+            "segm_SCRATCH_AP50": sg.get("per_class_AP50", {}).get("SCRATCH", None) if sg else None,
             "mAP50_224": res_bb.get("res_224x224", {}).get("mAP50", None),
             "mAP50_gt224": res_bb.get("res_gt_224", {}).get("mAP50", None),
+            "segm_mAP50_224": res_sg.get("res_224x224", {}).get("mAP50", None) if res_sg else None,
+            "segm_mAP50_gt224": res_sg.get("res_gt_224", {}).get("mAP50", None) if res_sg else None,
             "params_M": eff.get("params_m", None),
             "size_MB": eff.get("size_mb", None),
             "FPS": eff.get("fps", None),
@@ -85,6 +92,14 @@ def main():
     md_path.write_text(df.to_markdown(index=False), encoding="utf-8")
     print(df.to_string(index=False))
     print(f"\n[OK] Đã tổng hợp {len(df)} mô hình -> {csv_path} và {md_path}")
+
+    df_seg = df[df["task"] == "segment"].sort_values("segm_mAP50_95", ascending=False).reset_index(drop=True)
+    if not df_seg.empty:
+        seg_csv = sum_dir / f"benchmark_segm_{args.split}.csv"
+        seg_md = sum_dir / f"benchmark_segm_{args.split}.md"
+        df_seg.to_csv(seg_csv, index=False)
+        seg_md.write_text(df_seg.to_markdown(index=False), encoding="utf-8")
+        print(f"[OK] Đã xuất bảng riêng cho {len(df_seg)} mô hình Segmentation (Mask) -> {seg_csv} và {seg_md}")
 
 
 if __name__ == "__main__":

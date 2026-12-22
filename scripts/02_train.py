@@ -105,9 +105,15 @@ def main():
             with open(run_dir / f"metrics_{split}.json", "w", encoding="utf-8") as f:
                 json.dump(metrics, f, indent=2, ensure_ascii=False)
 
+            segm_msg = ""
+            if "segm" in metrics and metrics["segm"]:
+                segm_msg = (
+                    f" | segm mAP50={metrics['segm']['mAP50']:.4f}"
+                    f" | segm mAP50:95={metrics['segm']['mAP50_95']:.4f}"
+                )
             print(
                 f"[{split.upper()}] bbox mAP50={metrics['bbox']['mAP50']:.4f} | "
-                f"mAP50:95={metrics['bbox']['mAP50_95']:.4f} | "
+                f"mAP50:95={metrics['bbox']['mAP50_95']:.4f}{segm_msg} | "
                 f"SEZ BURNT AP50={metrics['bbox']['per_class_AP50'].get('SEZ BURNT', 0):.4f} | "
                 f"FPS={eff['fps']}"
             )

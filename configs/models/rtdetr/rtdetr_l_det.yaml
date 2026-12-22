@@ -4,7 +4,7 @@ task: detect
 weights: rtdetr-l.pt
 imgsz: 640
 epochs: 80
-batch: 16
+batch: 12
 lr0: 0.0001
 optimizer: AdamW
 weight_decay: 0.001

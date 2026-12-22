@@ -1,0 +1,17 @@
+name: yolov9c_seg
+family: yolo
+task: segment
+weights: yolov9c-seg.yaml
+imgsz: 640
+epochs: 120
+batch: 16
+lr0: 0.001
+optimizer: AdamW
+weight_decay: 0.0005
+warmup_epochs: 3.0
+cos_lr: true
+cache: ram
+patience: 25
+mask_ratio: 2
+retina_masks: true
+workers: 4

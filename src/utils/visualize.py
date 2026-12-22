@@ -7,6 +7,39 @@ import cv2
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from pycocotools import mask as mask_utils
+
+
+def _decode_coco_mask(segm, h: int, w: int) -> Optional[np.ndarray]:
+    if not segm:
+        return None
+    try:
+        if isinstance(segm, list):
+            rles = mask_utils.frPyObjects(segm, h, w)
+            rle = mask_utils.merge(rles)
+            return mask_utils.decode(rle).astype(bool)
+        if isinstance(segm, dict) and "counts" in segm:
+            rle = dict(segm)
+            if isinstance(rle["counts"], list):
+                rle = mask_utils.frPyObjects(rle, h, w)
+            elif isinstance(rle["counts"], str):
+                rle["counts"] = rle["counts"].encode("utf-8")
+            m = mask_utils.decode(rle)
+            if m.ndim == 3:
+                m = m[:, :, 0]
+            return m.astype(bool)
+    except Exception:
+        return None
+    return None
+
+
+def _overlay_mask(img: np.ndarray, mask: np.ndarray, color: Tuple[int, int, int], alpha: float = 0.35) -> None:
+    if mask is None or mask.shape[:2] != img.shape[:2]:
+        return
+    if not np.any(mask):
+        return
+    overlay = np.array(color, dtype=np.float32)
+    img[mask] = np.clip(img[mask].astype(np.float32) * (1.0 - alpha) + overlay * alpha, 0, 255).astype(np.uint8)
 
 
 def _bbox_iou_xywh(box1: List[float], box2: List[float]) -> float:
@@ -33,11 +66,15 @@ def draw_coco_comparison(
     suptitle: Optional[str] = None,
 ) -> None:
     im = cv2.cvtColor(cv2.imread(str(img_path)), cv2.COLOR_BGR2RGB)
+    h, w = im.shape[:2]
     im_gt, im_pr = im.copy(), im.copy()
 
     for a in gt_anns:
-        x, y, w, h = [int(round(v)) for v in a["bbox"]]
-        cv2.rectangle(im_gt, (x, y), (x + w, y + h), (0, 255, 0), 2)
+        m = _decode_coco_mask(a.get("segmentation"), h, w)
+        if m is not None:
+            _overlay_mask(im_gt, m, (0, 255, 0), alpha=0.32)
+        x, y, bw, bh = [int(round(v)) for v in a["bbox"]]
+        cv2.rectangle(im_gt, (x, y), (x + bw, y + bh), (0, 255, 0), 2)
         cv2.putText(
             im_gt,
             cat_map.get(a["category_id"], str(a["category_id"])),
@@ -51,9 +88,12 @@ def draw_coco_comparison(
     for a in pred_anns:
         if a.get("score", 1.0) < score_thr:
             continue
-        x, y, w, h = [int(round(v)) for v in a["bbox"]]
+        m = _decode_coco_mask(a.get("segmentation"), h, w)
+        if m is not None:
+            _overlay_mask(im_pr, m, (255, 60, 60), alpha=0.35)
+        x, y, bw, bh = [int(round(v)) for v in a["bbox"]]
         lbl = f"{cat_map.get(a['category_id'], str(a['category_id']))} {a['score']:.2f}"
-        cv2.rectangle(im_pr, (x, y), (x + w, y + h), (255, 60, 60), 2)
+        cv2.rectangle(im_pr, (x, y), (x + bw, y + bh), (255, 60, 60), 2)
         cv2.putText(
             im_pr,
             lbl,
@@ -425,6 +465,121 @@ def plot_model_comparison(
         plt.show()
 
     return df, df_cls
+
+
+def plot_segmentation_comparison(
+    exp_dirs: Union[Path, str, Sequence[Union[Path, str]]],
+    split: str = "test",
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """So sánh chuyên biệt cho các mô hình Instance Segmentation (Mask): bảng tổng hợp, biểu đồ & heatmap Mask AP@50 từng lớp."""
+    if isinstance(exp_dirs, (str, Path)):
+        roots = [Path(exp_dirs)]
+    else:
+        roots = [Path(p) for p in exp_dirs if p]
+
+    by_run: Dict[str, Path] = {}
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for mp in sorted(root.rglob(f"metrics_{split}.json")):
+            try:
+                meta = json.loads(mp.read_text(encoding="utf-8"))
+                if meta.get("task") != "segment" or not meta.get("segm"):
+                    continue
+                key = meta.get("run_name") or mp.parent.name
+            except Exception:
+                continue
+            by_run[key] = mp
+
+    rows = []
+    per_cls_rows = []
+    for mp in [by_run[k] for k in sorted(by_run.keys())]:
+        m = json.loads(mp.read_text(encoding="utf-8"))
+        bb = m.get("bbox", {})
+        sg = m.get("segm", {})
+        eff = m.get("efficiency", {})
+        res_sg = m.get("segm_by_res", {})
+        rows.append({
+            "run_name": m["run_name"],
+            "model": m["model"],
+            "family": m["family"],
+            "segm_mAP50": sg.get("mAP50", 0.0),
+            "segm_mAP50_95": sg.get("mAP50_95", 0.0),
+            "segm_mAP75": sg.get("mAP75", 0.0),
+            "segm_AR100": sg.get("AR100", 0.0),
+            "bbox_mAP50": bb.get("mAP50", 0.0),
+            "bbox_mAP50_95": bb.get("mAP50_95", 0.0),
+            "segm_mAP50_224": res_sg.get("res_224x224", {}).get("mAP50", np.nan),
+            "segm_mAP50_gt224": res_sg.get("res_gt_224", {}).get("mAP50", np.nan),
+            "params_M": eff.get("params_m", np.nan),
+            "FPS": eff.get("fps", np.nan),
+        })
+        cls_row = {"model": m["model"]}
+        cls_row.update(sg.get("per_class_AP50", {}))
+        per_cls_rows.append(cls_row)
+
+    if not rows:
+        print(f"[INFO] Chưa tìm thấy mô hình segmentation (có trường 'segm') trên split '{split}'.")
+        return pd.DataFrame(), pd.DataFrame()
+
+    df_seg = pd.DataFrame(rows).sort_values("segm_mAP50_95", ascending=False).reset_index(drop=True)
+    df_seg_cls = pd.DataFrame(per_cls_rows).set_index("model").reindex(df_seg["model"])
+
+    # Biểu đồ 1: So sánh Mask mAP50, Mask mAP50:95 & BBox mAP50:95
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    x = np.arange(len(df_seg))
+    w = 0.26
+    axes[0].bar(x - w, df_seg["segm_mAP50"], width=w, label="Mask mAP@50")
+    axes[0].bar(x, df_seg["segm_mAP50_95"], width=w, label="Mask mAP@50:95")
+    axes[0].bar(x + w, df_seg["bbox_mAP50_95"], width=w, label="BBox mAP@50:95")
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels(df_seg["model"], rotation=20, ha="right")
+    axes[0].set_ylim(0, 1.0)
+    axes[0].set_ylabel("Score")
+    axes[0].set_title(f"So sánh Instance Segmentation (Mask) — {split}")
+    axes[0].grid(True, axis="y", alpha=0.3)
+    axes[0].legend()
+
+    sizes = df_seg["params_M"].fillna(10).clip(lower=3) * 12
+    axes[1].scatter(df_seg["FPS"], df_seg["segm_mAP50_95"], s=sizes, alpha=0.85, color="darkorange")
+    for _, r in df_seg.iterrows():
+        axes[1].annotate(
+            f"{r['model']}\n({r['params_M']:.1f}M)",
+            (r["FPS"], r["segm_mAP50_95"]),
+            textcoords="offset points",
+            xytext=(6, 4),
+            fontsize=8.5,
+        )
+    axes[1].set_xlabel("Tốc độ suy luận (FPS)")
+    axes[1].set_ylabel("Mask mAP@50:95")
+    axes[1].set_title("Đánh đổi Tốc độ (FPS) vs Mask mAP@50:95")
+    axes[1].grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.show()
+
+    # Biểu đồ 2: Heatmap Mask AP@50 từng lớp
+    if not df_seg_cls.empty:
+        fig, ax = plt.subplots(figsize=(max(9, len(df_seg_cls.columns) * 1.2), max(3.5, len(df_seg_cls) * 0.75)))
+        vals = df_seg_cls.fillna(0).values
+        im = ax.imshow(vals, cmap="YlOrRd", vmin=0, vmax=1)
+        fig.colorbar(im, ax=ax, fraction=0.03, pad=0.03)
+        ax.set_xticks(np.arange(len(df_seg_cls.columns)))
+        ax.set_yticks(np.arange(len(df_seg_cls.index)))
+        ax.set_xticklabels(df_seg_cls.columns, rotation=30, ha="right")
+        ax.set_yticklabels(df_seg_cls.index)
+        ax.set_title(f"Mask (Segm) AP@50 theo từng lớp lỗi ({split})")
+        for i in range(vals.shape[0]):
+            for j in range(vals.shape[1]):
+                ax.text(
+                    j, i, f"{vals[i, j]:.3f}",
+                    ha="center", va="center",
+                    color="white" if vals[i, j] > 0.55 else "black",
+                    fontsize=8.5,
+                )
+        plt.tight_layout()
+        plt.show()
+
+    return df_seg, df_seg_cls
 
 
 def analyze_model_run(
