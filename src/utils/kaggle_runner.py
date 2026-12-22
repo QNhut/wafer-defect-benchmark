@@ -6,11 +6,16 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Union
 
 import yaml
 
-from src.utils.env_paths import find_clean_data_root, resolve_work_roots
+from src.utils.env_paths import (
+    find_clean_data_root,
+    get_split_coco_json,
+    get_split_images_dir,
+    resolve_work_roots,
+)
 
 CLEAN_ONLY_AUG_CFG = "configs/aug/aug0_none.yaml"
 
@@ -41,16 +46,20 @@ def ensure_packages(required_pkgs: Optional[Dict[str, str]] = None) -> None:
 def setup_kaggle_paths(
     data_root: str = "",
     exp_root: Optional[str] = None,
+    aug_cfg_path: str = CLEAN_ONLY_AUG_CFG,
+    dataset_hint: Optional[str] = None,
     check_gpu: bool = True,
 ) -> Dict[str, str]:
-    """Xác thực đường dẫn data clean, cố định biến môi trường và in báo cáo GPU/Disk/Dataset."""
+    """Xác thực đường dẫn dataset (hỗ trợ cả clean_v3 lẫn bộ tăng cường v3), cố định env và in báo cáo GPU/Disk."""
     for k in ("CLEAN_DATA_ROOT", "EXPERIMENTS_ROOT"):
         os.environ.pop(k, None)
 
     work_dir = Path("/kaggle/working") if Path("/kaggle/working").exists() else Path.cwd()
-    exp_target = exp_root or str(work_dir / "experiments_clean")
+    aug_name = Path(aug_cfg_path).stem
+    default_exp_name = "experiments_clean" if aug_name == "aug0_none" else f"experiments_{aug_name}"
+    exp_target = exp_root or str(work_dir / default_exp_name)
 
-    clean_path = find_clean_data_root(data_root or None)
+    clean_path = find_clean_data_root(data_root or None, dataset_hint=dataset_hint)
     _, exp_path = resolve_work_roots(exp_root=exp_target)
 
     clean_str = str(clean_path)
@@ -60,8 +69,8 @@ def setup_kaggle_paths(
 
     split_counts = {}
     for sp in ("train", "valid", "test"):
-        img_dir = clean_path / "images" / sp
-        ann_file = clean_path / "annotations" / f"instances_{sp}.json"
+        img_dir = get_split_images_dir(clean_path, sp)
+        ann_file = get_split_coco_json(clean_path, sp)
         assert img_dir.is_dir(), f"Thiếu thư mục ảnh: {img_dir}"
         assert ann_file.is_file(), f"Thiếu file annotation: {ann_file}"
         split_counts[sp] = sum(1 for f in img_dir.iterdir() if f.is_file())
@@ -81,9 +90,9 @@ def setup_kaggle_paths(
     print("=" * 68)
     print("GPU           :", gpu_info)
     print(f"Disk trống    : {free_gb:.1f} GB ({work_dir})")
-    print("Clean dataset :", clean_str)
+    print("Dataset root  :", clean_str)
     print("Số ảnh splits :", split_counts)
-    print("Chế độ data   : CLEAN ONLY (", CLEAN_ONLY_AUG_CFG, ")")
+    print("Chế độ data   :", aug_cfg_path)
     print("Exp output    :", exp_str)
     print("=" * 68)
 
@@ -95,17 +104,16 @@ def setup_kaggle_paths(
 
 
 def cleanup_run_artifacts(run_dir: Path, keep_last_ckpt: bool = False) -> None:
-    """Dọn thư mục tạm trung gian để output Kaggle nhẹ, dễ gắn làm Input cho Notebook 04."""
+    """Dọn thư mục tạm trung gian để output Kaggle nhẹ, dễ gắn làm Input cho Notebook 05."""
     run_dir = Path(run_dir)
     if not run_dir.is_dir():
         return
 
-    # Xóa ultralytics_view_* (chỉ chứa symlink & cache .npy tạm)
-    for view_dir in run_dir.glob("ultralytics_view_*"):
-        if view_dir.is_dir():
-            shutil.rmtree(view_dir, ignore_errors=True)
+    for tmp_pattern in ("ultralytics_view_*", "rfdetr_dataset"):
+        for tmp_dir in run_dir.glob(tmp_pattern):
+            if tmp_dir.is_dir():
+                shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    # Giữ lại results.csv từ ultralytics_train / rtdetr_train, xóa bản weights trùng lặp bên trong
     for sub_name in ("ultralytics_train", "rtdetr_train"):
         sub_dir = run_dir / sub_name
         if not sub_dir.is_dir():
@@ -113,6 +121,15 @@ def cleanup_run_artifacts(run_dir: Path, keep_last_ckpt: bool = False) -> None:
         w_dir = sub_dir / "weights"
         if w_dir.is_dir():
             shutil.rmtree(w_dir, ignore_errors=True)
+
+    # Với RF-DETR, giữ lại log.txt & train_history.json, xóa bản checkpoint .pth trùng lặp trong rfdetr_train/
+    rf_dir = run_dir / "rfdetr_train"
+    if rf_dir.is_dir():
+        for pth in rf_dir.glob("*.pth"):
+            try:
+                pth.unlink()
+            except OSError:
+                pass
 
     if not keep_last_ckpt:
         for last_file in (run_dir / "weights").glob("last.*"):
@@ -122,8 +139,9 @@ def cleanup_run_artifacts(run_dir: Path, keep_last_ckpt: bool = False) -> None:
                 pass
 
 
-def train_clean_model(
+def train_dataset_model(
     model_cfg_path: str,
+    aug_cfg_path: str = CLEAN_ONLY_AUG_CFG,
     clean_data_root: Optional[str] = None,
     experiments_root: Optional[str] = None,
     epochs: Optional[int] = None,
@@ -133,7 +151,7 @@ def train_clean_model(
     cleanup_temp: bool = True,
     keep_last_ckpt: bool = False,
 ) -> Path:
-    """Huấn luyện & đánh giá chuẩn COCO 1 mô hình trên data CLEAN (aug0_none.yaml)."""
+    """Huấn luyện & đánh giá chuẩn COCO 1 mô hình trên bất kỳ bộ dữ liệu nào (clean hoặc prebuilt augmented)."""
     import torch
 
     clean_root = clean_data_root or os.environ.get("CLEAN_DATA_ROOT")
@@ -145,10 +163,12 @@ def train_clean_model(
         base_cfg = yaml.safe_load(f)
     with open(model_cfg_path, encoding="utf-8") as f:
         mcfg = yaml.safe_load(f)
+    with open(aug_cfg_path, encoding="utf-8") as f:
+        acfg = yaml.safe_load(f)
 
     imgsz = int(mcfg.get("imgsz", base_cfg.get("imgsz", 640)))
     seed = int(base_cfg.get("seed", 42))
-    run_name = f"{mcfg['name']}__aug0_none__{imgsz}__s{seed}"
+    run_name = f"{mcfg['name']}__{acfg['name']}__{imgsz}__s{seed}"
     run_dir = Path(exp_root) / run_name
 
     if skip_if_done and (run_dir / "metrics_test.json").is_file():
@@ -159,7 +179,7 @@ def train_clean_model(
         sys.executable,
         "scripts/02_train.py",
         "--model", model_cfg_path,
-        "--aug", CLEAN_ONLY_AUG_CFG,
+        "--aug", aug_cfg_path,
         "--data-root", clean_root,
         "--exp-root", exp_root,
     ]
@@ -186,6 +206,32 @@ def train_clean_model(
     ckpts = sorted((run_dir / "weights").glob("*.*")) if (run_dir / "weights").is_dir() else []
     print(f"[DONE] {run_name} | Checkpoints giữ lại: {[c.name for c in ckpts]}")
     return run_dir
+
+
+def train_clean_model(
+    model_cfg_path: str,
+    clean_data_root: Optional[str] = None,
+    experiments_root: Optional[str] = None,
+    epochs: Optional[int] = None,
+    patience: Optional[int] = None,
+    batch: Optional[int] = None,
+    skip_if_done: bool = True,
+    cleanup_temp: bool = True,
+    keep_last_ckpt: bool = False,
+) -> Path:
+    """Wrapper tương thích ngược cho bộ notebook aug0_clean."""
+    return train_dataset_model(
+        model_cfg_path=model_cfg_path,
+        aug_cfg_path=CLEAN_ONLY_AUG_CFG,
+        clean_data_root=clean_data_root,
+        experiments_root=experiments_root,
+        epochs=epochs,
+        patience=patience,
+        batch=batch,
+        skip_if_done=skip_if_done,
+        cleanup_temp=cleanup_temp,
+        keep_last_ckpt=keep_last_ckpt,
+    )
 
 
 def discover_experiment_runs(

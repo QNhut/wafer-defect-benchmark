@@ -1,0 +1,10 @@
+name: aug2_balanced_targeted
+use_offline_aug: false
+disable_all_aug: true
+online_aug:
+  d4_flip_rotate: false
+  photometric: false
+  ultralytics_mosaic: 0.0
+  ultralytics_mixup: 0.0
+  ultralytics_copy_paste: 0.0
+  ultralytics_albumentations: false

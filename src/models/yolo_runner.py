@@ -16,6 +16,7 @@ from src.models.base_runner import (
     is_clean_only_aug,
     ultralytics_no_albumentations,
 )
+from src.utils.env_paths import get_split_coco_json, get_split_images_dir
 from src.utils.io_coco_yolo import load_coco_json, prepare_ultralytics_yaml
 
 
@@ -81,8 +82,8 @@ class YoloRunner(BaseModelRunner):
         retina_masks = bool(self.model_cfg.get("retina_masks", True))
         ev_cfg = self.base_cfg.get("eval", {})
 
-        coco_gt = load_coco_json(clean_root / "annotations" / f"instances_{split}.json")
-        img_dir = clean_root / "images" / split
+        coco_gt = load_coco_json(get_split_coco_json(clean_root, split))
+        img_dir = get_split_images_dir(clean_root, split)
         model = YOLO(str(weights_path))
 
         preds = []

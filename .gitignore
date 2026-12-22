@@ -2,6 +2,11 @@
 data/
 experiments/*
 !experiments/summary/
+experiments_clean/*
+!experiments_clean/README.md
+!experiments_clean/summary/
+experiments_aug*/*
+!experiments_aug*/summary/
 *.pt
 *.pth
 *.onnx

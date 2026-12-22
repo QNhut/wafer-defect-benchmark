@@ -18,6 +18,7 @@ from tqdm import tqdm
 from src.augment.online_dataset import WaferCocoDataset, rcnn_collate_fn
 from src.eval.coco_evaluator import evaluate_coco_predictions
 from src.models.base_runner import BaseModelRunner
+from src.utils.env_paths import get_split_coco_json, get_split_images_dir
 from src.utils.io_coco_yolo import load_coco_json
 
 
@@ -156,14 +157,14 @@ class RcnnRunner(BaseModelRunner):
 
         online_flag = bool(self.aug_cfg.get("online_aug", {}).get("d4_flip_rotate", False))
         ds_train = WaferCocoDataset(
-            train_root / "images" / "train",
-            train_root / "annotations" / "instances_train.json",
+            get_split_images_dir(train_root, "train"),
+            get_split_coco_json(train_root, "train"),
             task=task,
             online_aug=online_flag,
         )
-        gt_val_json = clean_root / "annotations" / "instances_valid.json"
+        gt_val_json = get_split_coco_json(clean_root, "valid")
         ds_val = WaferCocoDataset(
-            clean_root / "images" / "valid",
+            get_split_images_dir(clean_root, "valid"),
             gt_val_json,
             task="detect",  # Chỉ cần bbox + image_id để chấm val COCO mAP nhanh hơn
             online_aug=False,
@@ -287,8 +288,8 @@ class RcnnRunner(BaseModelRunner):
         model.load_state_dict(torch.load(weights_path, map_location=device))
         model.to(device).eval()
 
-        coco_gt = load_coco_json(clean_root / "annotations" / f"instances_{split}.json")
-        img_dir = clean_root / "images" / split
+        coco_gt = load_coco_json(get_split_coco_json(clean_root, split))
+        img_dir = get_split_images_dir(clean_root, split)
 
         preds = []
         with torch.no_grad():

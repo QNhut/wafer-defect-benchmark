@@ -10,7 +10,7 @@ from src.augment.offline_builder import build_offline_augmented_dataset
 from src.eval.coco_evaluator import evaluate_coco_predictions
 from src.eval.resolution_audit import evaluate_by_resolution_groups
 from src.models import build_runner
-from src.utils.env_paths import find_clean_data_root, resolve_work_roots
+from src.utils.env_paths import find_clean_data_root, get_split_coco_json, resolve_work_roots
 from src.utils.seed import seed_everything
 
 
@@ -85,7 +85,7 @@ def main():
         for split in ["valid", "test"]:
             pred_json = run_dir / f"preds_{split}_coco.json"
             runner.predict_coco(best_weights, clean_root, split, pred_json)
-            gt_json = clean_root / "annotations" / f"instances_{split}.json"
+            gt_json = get_split_coco_json(clean_root, split)
 
             metrics = {
                 "run_name": run_name,

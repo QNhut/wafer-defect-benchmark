@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 from pycocotools import mask as mask_utils
 
+from src.utils.env_paths import get_split_coco_json, get_split_images_dir
+
 
 def _decode_coco_mask(segm, h: int, w: int) -> Optional[np.ndarray]:
     if not segm:
@@ -584,7 +586,7 @@ def plot_segmentation_comparison(
 
 def analyze_model_run(
     run_dir: Path,
-    clean_root: Path,
+    clean_root: Optional[Path] = None,
     split: str = "test",
     conf_thr: float = 0.25,
     iou_thr: float = 0.5,
@@ -592,13 +594,13 @@ def analyze_model_run(
 ) -> None:
     """Phân tích chuyên sâu 1 model: nhận xét tự động, training curves, confusion matrix và ảnh lỗi bắt kém nhất."""
     run_dir = Path(run_dir)
-    clean_root = Path(clean_root)
     metrics_path = run_dir / f"metrics_{split}.json"
     pred_path = run_dir / f"preds_{split}_coco.json"
-    gt_path = clean_root / "annotations" / f"instances_{split}.json"
+    gt_path = get_split_coco_json(Path(clean_root), split) if clean_root else None
+    has_gt = bool(gt_path and gt_path.is_file() and pred_path.is_file())
 
-    if not metrics_path.is_file() or not pred_path.is_file():
-        print(f"[SKIP] Thiếu metrics hoặc predictions trong {run_dir}")
+    if not metrics_path.is_file():
+        print(f"[SKIP] Thiếu {metrics_path.name} trong {run_dir}")
         return
 
     metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
@@ -606,22 +608,6 @@ def analyze_model_run(
     bb = metrics["bbox"]
     per_cls = bb.get("per_class_AP50", {})
     res_bb = metrics.get("bbox_by_res", {})
-
-    cm, labels, img_errors = compute_confusion_matrix(gt_path, pred_path, conf_thr=conf_thr, iou_thr=iou_thr)
-    total_tp = sum(e["tp"] for e in img_errors)
-    total_fn = sum(e["fn"] for e in img_errors)
-    total_fp = sum(e["fp"] for e in img_errors)
-    prec = total_tp / max(1, total_tp + total_fp)
-    rec = total_tp / max(1, total_tp + total_fn)
-
-    # Tìm cặp lớp nhầm lẫn nhiều nhất (không tính đường chéo và Background)
-    n_cls = len(labels) - 1
-    conf_pairs = []
-    for i in range(n_cls):
-        for j in range(n_cls):
-            if i != j and cm[i, j] > 0:
-                conf_pairs.append((int(cm[i, j]), labels[i], labels[j]))
-    conf_pairs.sort(reverse=True)
 
     print("=" * 72)
     print(f"PHÂN TÍCH CHI TIẾT MÔ HÌNH: {model_name} ({run_dir.name}) | Split: {split}")
@@ -633,30 +619,53 @@ def analyze_model_run(
     if "segm" in metrics and metrics["segm"]:
         sg = metrics["segm"]
         print(f"- Segm mAP@50 = {sg['mAP50']:.4f} | Segm mAP@50:95 = {sg['mAP50_95']:.4f}")
-    print(
-        f"- Tại ngưỡng conf>={conf_thr}, IoU>={iou_thr}: "
-        f"TP={total_tp}, FN(bỏ sót)={total_fn}, FP(báo giả/nhầm lớp)={total_fp} "
-        f"| Precision={prec:.3f}, Recall={rec:.3f}"
-    )
     if per_cls:
         sorted_cls = sorted(per_cls.items(), key=lambda kv: kv[1])
         weakest = ", ".join(f"{k} ({v:.3f})" for k, v in sorted_cls[:3])
         strongest = ", ".join(f"{k} ({v:.3f})" for k, v in sorted_cls[-2:][::-1])
-        print(f"- Lớp bắt TỐT nhất (AP@50): {strongest}")
-        print(f"- Lớp bắt KÉM nhất (AP@50): {weakest}")
+        print(f"- Lớp bắt TỐT nhất (BBox AP@50): {strongest}")
+        print(f"- Lớp bắt KÉM nhất (BBox AP@50): {weakest}")
     if res_bb:
         m224 = res_bb.get("res_224x224", {}).get("mAP50", None)
         mgt = res_bb.get("res_gt_224", {}).get("mAP50", None)
         if m224 is not None and mgt is not None:
             print(f"- Kiểm toán độ phân giải: ảnh 224x224 mAP@50={m224:.4f} vs ảnh >224 mAP@50={mgt:.4f}")
+
+    # 1. Biểu đồ quá trình huấn luyện (luôn chạy được kể cả khi chưa có bộ ảnh local)
+    plot_training_curves(run_dir, title_prefix=model_name)
+
+    if not has_gt:
+        print(
+            "[INFO] Bỏ qua Ma trận nhầm lẫn & ảnh lỗi vì chưa tìm thấy dataset gốc (data/clean_v3). "
+            "Hãy điền DATA_ROOT ở Cell 1 hoặc giải nén wafer_defect_clean_v3 vào data/clean_v3/ để xem thêm."
+        )
+        return
+
+    cm, labels, img_errors = compute_confusion_matrix(gt_path, pred_path, conf_thr=conf_thr, iou_thr=iou_thr)
+    total_tp = sum(e["tp"] for e in img_errors)
+    total_fn = sum(e["fn"] for e in img_errors)
+    total_fp = sum(e["fp"] for e in img_errors)
+    prec = total_tp / max(1, total_tp + total_fp)
+    rec = total_tp / max(1, total_tp + total_fn)
+
+    n_cls = len(labels) - 1
+    conf_pairs = []
+    for i in range(n_cls):
+        for j in range(n_cls):
+            if i != j and cm[i, j] > 0:
+                conf_pairs.append((int(cm[i, j]), labels[i], labels[j]))
+    conf_pairs.sort(reverse=True)
+
+    print(
+        f"- Tại ngưỡng conf>={conf_thr}, IoU>={iou_thr}: "
+        f"TP={total_tp}, FN(bỏ sót)={total_fn}, FP(báo giả/nhầm lớp)={total_fp} "
+        f"| Precision={prec:.3f}, Recall={rec:.3f}"
+    )
     if conf_pairs:
         top_conf = "; ".join(f"{gt_l} -> {pr_l} ({cnt} lần)" for cnt, gt_l, pr_l in conf_pairs[:3])
         print(f"- Cặp lớp hay bị nhầm nhất: {top_conf}")
     else:
         print("- Cặp lớp hay bị nhầm: Không có nhầm lẫn chéo giữa các lớp ở ngưỡng hiện tại (lỗi chủ yếu là FN/FP với Background).")
-
-    # 1. Biểu đồ quá trình huấn luyện
-    plot_training_curves(run_dir, title_prefix=model_name)
 
     # 2. Ma trận nhầm lẫn
     plot_confusion_matrix(cm, labels, title=f"{model_name} ({split})")
@@ -681,7 +690,7 @@ def analyze_model_run(
         pr_by_img[p["image_id"]].append(p)
 
     print(f"\nTop {len(worst)} ảnh bắt chưa tốt của {model_name} (GT xanh lá vs Dự đoán đỏ):")
-    img_dir = clean_root / "images" / split
+    img_dir = get_split_images_dir(Path(clean_root), split)
     for idx, err in enumerate(worst, 1):
         fn_str = ", ".join(err["fn_classes"][:4]) if err["fn_classes"] else "Không"
         fp_str = ", ".join(err["fp_classes"][:4]) if err["fp_classes"] else "Không"

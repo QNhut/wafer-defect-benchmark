@@ -2,12 +2,20 @@ from collections import deque
 import os
 from pathlib import Path
 from typing import Optional, Tuple
+import zipfile
 import yaml
 
 _SKIP_SEARCH_DIRS = {
     "images",
     "labels",
+    "labels_bbox",
     "annotations",
+    "train",
+    "valid",
+    "test",
+    "coco",
+    "yolo_det",
+    "yolo_seg",
     ".git",
     "__pycache__",
     ".ipynb_checkpoints",
@@ -22,11 +30,57 @@ def detect_environment() -> str:
     return "local"
 
 
+def get_split_images_dir(root: Path, split: str) -> Path:
+    """Hỗ trợ cả 2 cấu trúc: clean_v3 (images/<split>) và bộ tăng cường v3 (<split>/images)."""
+    root = Path(root)
+    c1 = root / "images" / split
+    if c1.is_dir():
+        return c1
+    c2 = root / split / "images"
+    if c2.is_dir():
+        return c2
+    return c1
+
+
+def get_split_coco_json(root: Path, split: str) -> Path:
+    """Hỗ trợ cả 2 cấu trúc: clean_v3 (annotations/instances_<split>.json) và bộ tăng cường v3 (coco/annotations/...)."""
+    root = Path(root)
+    c1 = root / "annotations" / f"instances_{split}.json"
+    if c1.is_file():
+        return c1
+    c2 = root / "coco" / "annotations" / f"instances_{split}.json"
+    if c2.is_file():
+        return c2
+    return c1
+
+
+def get_split_yolo_labels_dir(root: Path, split: str, task: str = "segment") -> Path:
+    """Hỗ trợ cả 2 cấu trúc nhãn YOLO-Seg và YOLO-Det."""
+    root = Path(root)
+    if task == "detect":
+        for c in (
+            root / "labels_bbox" / split,
+            root / "yolo_det" / split / "labels",
+            root / "yolo_det" / "labels" / split,
+        ):
+            if c.is_dir():
+                return c
+        return root / "labels_bbox" / split
+    for c in (
+        root / "labels" / split,
+        root / split / "labels",
+        root / "yolo_seg" / split / "labels",
+    ):
+        if c.is_dir():
+            return c
+    return root / "labels" / split
+
+
 def _is_valid_clean_dir(p: Path) -> bool:
     return (
         p.is_dir()
-        and (p / "images" / "train").is_dir()
-        and (p / "annotations" / "instances_train.json").is_file()
+        and get_split_images_dir(p, "train").is_dir()
+        and get_split_coco_json(p, "train").is_file()
     )
 
 
@@ -89,10 +143,20 @@ def _format_kaggle_input_hint(kaggle_in: Path) -> str:
 def find_clean_data_root(
     explicit_root: Optional[str] = None,
     paths_cfg_path: str = "configs/paths.yaml",
+    dataset_hint: Optional[str] = None,
 ) -> Path:
     # 1. Ưu tiên tham số truyền trực tiếp (--data-root hoặc explicit_root)
     if explicit_root and str(explicit_root).strip():
         p = Path(str(explicit_root).strip()).expanduser().resolve()
+        if p.is_file() and p.suffix.lower() == ".zip":
+            extract_target = p.parent
+            found = _find_valid_clean_dir_under(extract_target, max_depth=3)
+            if not found:
+                with zipfile.ZipFile(p, "r") as zf:
+                    zf.extractall(extract_target)
+                found = _find_valid_clean_dir_under(extract_target, max_depth=3)
+            if found:
+                return found
         found = _find_valid_clean_dir_under(p, max_depth=4)
         if found:
             return found
@@ -139,6 +203,14 @@ def find_clean_data_root(
     # 5. Tự động dò trong /kaggle/input (hỗ trợ cả /kaggle/input/<slug> và /kaggle/input/datasets/<owner>/<slug>/...)
     kaggle_in = Path("/kaggle/input")
     if kaggle_in.is_dir():
+        if dataset_hint:
+            hint_norm = dataset_hint.lower().replace("-", "_")
+            for p in sorted(kaggle_in.rglob("*")):
+                if p.is_dir() and hint_norm in p.name.lower().replace("-", "_"):
+                    found = _find_valid_clean_dir_under(p, max_depth=3)
+                    if found:
+                        return found
+
         for hint in cfg.get("kaggle_dataset_hints", []):
             found = _find_valid_clean_dir_under(kaggle_in / hint, max_depth=3)
             if found:

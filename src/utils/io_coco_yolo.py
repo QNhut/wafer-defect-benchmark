@@ -7,6 +7,8 @@ import numpy as np
 import yaml
 from shapely.geometry import Polygon
 
+from src.utils.env_paths import get_split_images_dir, get_split_yolo_labels_dir
+
 
 def ensure_ccw(ring: np.ndarray) -> np.ndarray:
     x, y = ring[:, 0], ring[:, 1]
@@ -111,17 +113,16 @@ def prepare_ultralytics_yaml(
     - task == 'detect' : trỏ labels -> labels_bbox/
     - train lấy từ train_root (clean_v3 hoặc augmented), valid & test luôn lấy từ clean_v3!
     """
-    lbl_src_name = "labels_bbox" if task == "detect" else "labels"
     view_dir = work_dir / f"ultralytics_view_{task}"
     (view_dir / "images").mkdir(parents=True, exist_ok=True)
     (view_dir / "labels").mkdir(parents=True, exist_ok=True)
 
-    _safe_link_or_copy(train_root / "images" / "train", view_dir / "images" / "train")
-    _safe_link_or_copy(train_root / lbl_src_name / "train", view_dir / "labels" / "train")
+    _safe_link_or_copy(get_split_images_dir(train_root, "train"), view_dir / "images" / "train")
+    _safe_link_or_copy(get_split_yolo_labels_dir(train_root, "train", task=task), view_dir / "labels" / "train")
 
     for split in ["valid", "test"]:
-        _safe_link_or_copy(clean_root / "images" / split, view_dir / "images" / split)
-        _safe_link_or_copy(clean_root / lbl_src_name / split, view_dir / "labels" / split)
+        _safe_link_or_copy(get_split_images_dir(clean_root, split), view_dir / "images" / split)
+        _safe_link_or_copy(get_split_yolo_labels_dir(clean_root, split, task=task), view_dir / "labels" / split)
 
     yaml_path = view_dir / "data_resolved.yaml"
     with open(yaml_path, "w", encoding="utf-8") as f:

@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.eval.coco_evaluator import evaluate_coco_predictions
 from src.eval.resolution_audit import evaluate_by_resolution_groups
 from src.models import build_runner
-from src.utils.env_paths import find_clean_data_root
+from src.utils.env_paths import find_clean_data_root, get_split_coco_json
 
 
 def main():
@@ -37,7 +37,7 @@ def main():
     if args.repredict or not pred_json.is_file():
         runner.predict_coco(weights_path, clean_root, args.split, pred_json)
 
-    gt_json = clean_root / "annotations" / f"instances_{args.split}.json"
+    gt_json = get_split_coco_json(clean_root, args.split)
     eff = runner.profile_efficiency(weights_path)
     metrics = {
         "run_name": rcfg["run_name"],

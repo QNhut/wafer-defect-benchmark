@@ -1,0 +1,14 @@
+name: rfdetr_seg_l
+family: rfdetr
+task: segment
+arch: RFDETRSegLarge
+imgsz: 576
+epochs: 40
+batch: 4
+grad_accum_steps: 4
+lr: 0.0001
+lr_encoder: 0.00015
+weight_decay: 0.0001
+warmup_epochs: 2.0
+patience: 10
+workers: 2

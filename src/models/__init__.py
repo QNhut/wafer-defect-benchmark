@@ -1,10 +1,12 @@
 from src.models.yolo_runner import YoloRunner
 from src.models.rtdetr_runner import RtDetrRunner
+from src.models.rfdetr_runner import RfDetrRunner
 from src.models.rcnn_runner import RcnnRunner
 
 RUNNER_REGISTRY = {
     "yolo": YoloRunner,
     "rtdetr": RtDetrRunner,
+    "rfdetr": RfDetrRunner,
     "rcnn": RcnnRunner,
 }
 
