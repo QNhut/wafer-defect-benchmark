@@ -8,7 +8,12 @@ import torch
 from tqdm import tqdm
 from ultralytics import RTDETR
 
-from src.models.base_runner import BaseModelRunner
+from src.models.base_runner import (
+    BaseModelRunner,
+    build_ultralytics_aug_kwargs,
+    is_clean_only_aug,
+    ultralytics_no_albumentations,
+)
 from src.utils.io_coco_yolo import load_coco_json, prepare_ultralytics_yaml
 
 
@@ -21,26 +26,41 @@ class RtDetrRunner(BaseModelRunner):
             class_names=self.base_cfg["class_names"],
             work_dir=self.run_dir,
         )
-        online = self.aug_cfg.get("online_aug", {})
-        model = RTDETR(self.model_cfg["weights"])
-        model.train(
-            data=str(data_yaml),
-            epochs=int(self.model_cfg.get("epochs", 80)),
-            imgsz=int(self.model_cfg.get("imgsz", self.base_cfg.get("imgsz", 640))),
-            batch=int(self.model_cfg.get("batch", 8)),
-            lr0=float(self.model_cfg.get("lr0", 0.0002)),
-            optimizer=self.model_cfg.get("optimizer", "AdamW"),
-            patience=int(self.model_cfg.get("patience", 20)),
-            workers=int(self.model_cfg.get("workers", 4)),
-            seed=int(self.base_cfg.get("seed", 42)),
-            project=str(self.run_dir),
-            name="rtdetr_train",
-            exist_ok=True,
-            flipud=0.5 if online.get("d4_flip_rotate", False) else 0.0,
-            fliplr=0.5 if online.get("d4_flip_rotate", False) else 0.0,
-            mosaic=float(online.get("ultralytics_mosaic", 0.0)),
-            mixup=float(online.get("ultralytics_mixup", 0.0)),
+        aug_kwargs = build_ultralytics_aug_kwargs(self.aug_cfg)
+        disable_alb = is_clean_only_aug(self.aug_cfg) or not bool(
+            self.aug_cfg.get("online_aug", {}).get("ultralytics_albumentations", True)
         )
+        deterministic = bool(self.model_cfg.get("deterministic", False))
+        if not deterministic:
+            torch.backends.cudnn.deterministic = False
+            torch.backends.cudnn.benchmark = True
+            try:
+                torch.use_deterministic_algorithms(False)
+            except Exception:
+                pass
+
+        model = RTDETR(self.model_cfg["weights"])
+        with ultralytics_no_albumentations(disable_alb):
+            model.train(
+                data=str(data_yaml),
+                epochs=int(self.model_cfg.get("epochs", 80)),
+                imgsz=int(self.model_cfg.get("imgsz", self.base_cfg.get("imgsz", 640))),
+                batch=int(self.model_cfg.get("batch", 16)),
+                lr0=float(self.model_cfg.get("lr0", 0.0001)),
+                optimizer=self.model_cfg.get("optimizer", "AdamW"),
+                weight_decay=float(self.model_cfg.get("weight_decay", 0.001)),
+                warmup_epochs=float(self.model_cfg.get("warmup_epochs", 5.0)),
+                cos_lr=bool(self.model_cfg.get("cos_lr", True)),
+                cache=self.model_cfg.get("cache", False),
+                deterministic=deterministic,
+                patience=int(self.model_cfg.get("patience", 20)),
+                workers=int(self.model_cfg.get("workers", 4)),
+                seed=int(self.base_cfg.get("seed", 42)),
+                project=str(self.run_dir),
+                name="rtdetr_train",
+                exist_ok=True,
+                **aug_kwargs,
+            )
 
         best_src = self.run_dir / "rtdetr_train" / "weights" / "best.pt"
         last_src = self.run_dir / "rtdetr_train" / "weights" / "last.pt"

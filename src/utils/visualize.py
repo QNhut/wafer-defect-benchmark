@@ -1,7 +1,7 @@
 import json
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import cv2
 import matplotlib.pyplot as plt
@@ -135,6 +135,33 @@ def plot_training_curves(run_dir: Path, title_prefix: Optional[str] = None) -> N
         if not hist:
             return
         df = pd.DataFrame(hist)
+
+        if "val_mAP50" in df.columns and df["val_mAP50"].notna().any():
+            fig, axes = plt.subplots(1, 2, figsize=(13, 4.5))
+            axes[0].plot(df["epoch"], df["train_loss"], marker="o", markersize=3, label="Train Loss")
+            axes[0].set_title(f"{prefix} — Training Loss")
+            axes[0].set_xlabel("Epoch")
+            axes[0].set_ylabel("Loss")
+            axes[0].grid(True, alpha=0.3)
+            axes[0].legend()
+
+            val_df = df.dropna(subset=["val_mAP50"])
+            axes[1].plot(val_df["epoch"], val_df["val_mAP50"], marker="o", markersize=3, label="Val BBox mAP@50")
+            if "val_mAP50_95" in val_df.columns and val_df["val_mAP50_95"].notna().any():
+                axes[1].plot(val_df["epoch"], val_df["val_mAP50_95"], marker="s", markersize=3, label="Val BBox mAP@50:95")
+            best_idx = int(val_df["val_mAP50"].idxmax())
+            best_ep = int(val_df.loc[best_idx, "epoch"])
+            best_val = float(val_df.loc[best_idx, "val_mAP50"])
+            axes[1].axvline(best_ep, color="red", linestyle="--", alpha=0.7, label=f"Best checkpoint ep={best_ep} (mAP50={best_val:.4f})")
+            axes[1].set_title(f"{prefix} — Validation COCO mAP (Early Stopping)")
+            axes[1].set_xlabel("Epoch")
+            axes[1].set_ylabel("mAP")
+            axes[1].grid(True, alpha=0.3)
+            axes[1].legend(fontsize=8.5)
+            plt.tight_layout()
+            plt.show()
+            return
+
         best_idx = int(df["val_loss"].idxmin())
         best_ep = int(df.loc[best_idx, "epoch"])
         best_val = float(df.loc[best_idx, "val_loss"])
@@ -284,12 +311,31 @@ def plot_confusion_matrix(cm: np.ndarray, labels: List[str], title: str = "Confu
     plt.show()
 
 
-def plot_model_comparison(exp_dir: Path, split: str = "test") -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Vẽ biểu đồ & trả về bảng so sánh tổng hợp + per-class AP@50 giữa tất cả model trong exp_dir."""
-    exp_dir = Path(exp_dir)
+def plot_model_comparison(
+    exp_dirs: Union[Path, str, Sequence[Union[Path, str]]],
+    split: str = "test",
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Vẽ biểu đồ & trả về bảng so sánh tổng hợp + per-class AP@50 từ 1 hoặc nhiều thư mục nguồn."""
+    if isinstance(exp_dirs, (str, Path)):
+        roots = [Path(exp_dirs)]
+    else:
+        roots = [Path(p) for p in exp_dirs if p]
+
+    by_run: Dict[str, Path] = {}
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for mp in sorted(root.rglob(f"metrics_{split}.json")):
+            try:
+                meta = json.loads(mp.read_text(encoding="utf-8"))
+                key = meta.get("run_name") or mp.parent.name
+            except Exception:
+                key = mp.parent.name
+            by_run[key] = mp
+
     rows = []
     per_cls_rows = []
-    for mp in sorted(exp_dir.glob(f"*/metrics_{split}.json")):
+    for mp in [by_run[k] for k in sorted(by_run.keys())]:
         m = json.loads(mp.read_text(encoding="utf-8"))
         bb = m.get("bbox", {})
         sg = m.get("segm", {})

@@ -1,8 +1,22 @@
 name: aug0_none
 use_offline_aug: false
+disable_all_aug: true
 online_aug:
   d4_flip_rotate: false
   photometric: false
   ultralytics_mosaic: 0.0
   ultralytics_mixup: 0.0
   ultralytics_copy_paste: 0.0
+  ultralytics_hsv_h: 0.0
+  ultralytics_hsv_s: 0.0
+  ultralytics_hsv_v: 0.0
+  ultralytics_degrees: 0.0
+  ultralytics_translate: 0.0
+  ultralytics_scale: 0.0
+  ultralytics_shear: 0.0
+  ultralytics_perspective: 0.0
+  ultralytics_erasing: 0.0
+  ultralytics_bgr: 0.0
+  ultralytics_auto_augment: null
+  ultralytics_close_mosaic: 0
+  ultralytics_albumentations: false

@@ -1,0 +1,15 @@
+name: yolov11s_det
+family: yolo
+task: detect
+weights: yolo11s.pt
+imgsz: 640
+epochs: 150
+batch: 32
+lr0: 0.0015
+optimizer: AdamW
+weight_decay: 0.0005
+warmup_epochs: 3.0
+cos_lr: true
+cache: ram
+patience: 30
+workers: 4

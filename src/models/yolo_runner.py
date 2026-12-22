@@ -10,7 +10,12 @@ from pycocotools import mask as mask_utils
 from tqdm import tqdm
 from ultralytics import YOLO
 
-from src.models.base_runner import BaseModelRunner
+from src.models.base_runner import (
+    BaseModelRunner,
+    build_ultralytics_aug_kwargs,
+    is_clean_only_aug,
+    ultralytics_no_albumentations,
+)
 from src.utils.io_coco_yolo import load_coco_json, prepare_ultralytics_yaml
 
 
@@ -30,27 +35,36 @@ class YoloRunner(BaseModelRunner):
             class_names=self.base_cfg["class_names"],
             work_dir=self.run_dir,
         )
-        online = self.aug_cfg.get("online_aug", {})
-        model = YOLO(self.model_cfg["weights"])
-        model.train(
+        aug_kwargs = build_ultralytics_aug_kwargs(self.aug_cfg)
+        disable_alb = is_clean_only_aug(self.aug_cfg) or not bool(
+            self.aug_cfg.get("online_aug", {}).get("ultralytics_albumentations", True)
+        )
+
+        train_kwargs = dict(
             data=str(data_yaml),
-            epochs=int(self.model_cfg.get("epochs", 100)),
+            epochs=int(self.model_cfg.get("epochs", 150)),
             imgsz=int(self.model_cfg.get("imgsz", self.base_cfg.get("imgsz", 640))),
-            batch=int(self.model_cfg.get("batch", 16)),
-            lr0=float(self.model_cfg.get("lr0", 0.005)),
+            batch=int(self.model_cfg.get("batch", 32)),
+            lr0=float(self.model_cfg.get("lr0", 0.0015)),
             optimizer=self.model_cfg.get("optimizer", "AdamW"),
-            patience=int(self.model_cfg.get("patience", 25)),
+            weight_decay=float(self.model_cfg.get("weight_decay", 0.0005)),
+            warmup_epochs=float(self.model_cfg.get("warmup_epochs", 3.0)),
+            cos_lr=bool(self.model_cfg.get("cos_lr", True)),
+            cache=self.model_cfg.get("cache", False),
+            patience=int(self.model_cfg.get("patience", 30)),
             workers=int(self.model_cfg.get("workers", 4)),
             seed=int(self.base_cfg.get("seed", 42)),
             project=str(self.run_dir),
             name="ultralytics_train",
             exist_ok=True,
-            flipud=0.5 if online.get("d4_flip_rotate", False) else 0.0,
-            fliplr=0.5 if online.get("d4_flip_rotate", False) else 0.0,
-            mosaic=float(online.get("ultralytics_mosaic", 0.0)),
-            mixup=float(online.get("ultralytics_mixup", 0.0)),
-            copy_paste=float(online.get("ultralytics_copy_paste", 0.0)),
+            **aug_kwargs,
         )
+        if task == "segment":
+            train_kwargs["mask_ratio"] = int(self.model_cfg.get("mask_ratio", 2))
+
+        model = YOLO(self.model_cfg["weights"])
+        with ultralytics_no_albumentations(disable_alb):
+            model.train(**train_kwargs)
 
         best_src = self.run_dir / "ultralytics_train" / "weights" / "best.pt"
         last_src = self.run_dir / "ultralytics_train" / "weights" / "last.pt"
@@ -64,6 +78,7 @@ class YoloRunner(BaseModelRunner):
     def predict_coco(self, weights_path: Path, clean_root: Path, split: str, out_json: Path) -> Path:
         task = self.model_cfg.get("task", "segment")
         imgsz = int(self.model_cfg.get("imgsz", self.base_cfg.get("imgsz", 640)))
+        retina_masks = bool(self.model_cfg.get("retina_masks", True))
         ev_cfg = self.base_cfg.get("eval", {})
 
         coco_gt = load_coco_json(clean_root / "annotations" / f"instances_{split}.json")
@@ -74,14 +89,17 @@ class YoloRunner(BaseModelRunner):
         for info in tqdm(coco_gt["images"], desc=f"Predict {self.model_cfg['name']} ({split})"):
             im_path = str(img_dir / info["file_name"])
             h, w = int(info["height"]), int(info["width"])
-            res = model.predict(
+            predict_kwargs = dict(
                 source=im_path,
                 imgsz=imgsz,
                 conf=float(ev_cfg.get("conf_threshold", 0.001)),
                 iou=float(ev_cfg.get("iou_nms", 0.6)),
                 max_det=int(ev_cfg.get("max_det", 100)),
                 verbose=False,
-            )[0]
+            )
+            if task == "segment":
+                predict_kwargs["retina_masks"] = retina_masks
+            res = model.predict(**predict_kwargs)[0]
 
             if res.boxes is None or len(res.boxes) == 0:
                 continue
@@ -104,7 +122,11 @@ class YoloRunner(BaseModelRunner):
                     "score": round(float(scores[i]), 5),
                 }
                 if masks_np is not None:
-                    m = cv2.resize(masks_np[i], (w, h), interpolation=cv2.INTER_LINEAR) > 0.5
+                    m_raw = masks_np[i]
+                    if m_raw.shape[0] != h or m_raw.shape[1] != w:
+                        m = cv2.resize(m_raw, (w, h), interpolation=cv2.INTER_LINEAR) > 0.5
+                    else:
+                        m = m_raw > 0.5
                     entry["segmentation"] = _encode_binary_mask_rle(m)
                 preds.append(entry)
 

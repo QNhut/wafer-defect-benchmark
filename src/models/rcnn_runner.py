@@ -1,41 +1,153 @@
 import json
 import time
 from pathlib import Path
+from typing import List, Optional
 
 import cv2
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 import torchvision
+from torchvision.models.detection.anchor_utils import AnchorGenerator
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
+from torchvision.models.detection.rpn import RPNHead
 from pycocotools import mask as mask_utils
 from tqdm import tqdm
 
 from src.augment.online_dataset import WaferCocoDataset, rcnn_collate_fn
+from src.eval.coco_evaluator import evaluate_coco_predictions
 from src.models.base_runner import BaseModelRunner
 from src.utils.io_coco_yolo import load_coco_json
 
 
-def _build_torchvision_rcnn(arch: str, num_classes_with_bg: int, pretrained: bool = True):
+def _build_torchvision_rcnn(
+    arch: str,
+    num_classes_with_bg: int,
+    pretrained: bool = True,
+    min_size: int = 640,
+    max_size: int = 1024,
+    anchor_sizes: Optional[List[List[int]]] = None,
+):
     if arch == "fasterrcnn_resnet50_fpn_v2":
         weights = torchvision.models.detection.FasterRCNN_ResNet50_FPN_V2_Weights.DEFAULT if pretrained else None
-        model = torchvision.models.detection.fasterrcnn_resnet50_fpn_v2(weights=weights)
+        model = torchvision.models.detection.fasterrcnn_resnet50_fpn_v2(
+            weights=weights,
+            min_size=min_size,
+            max_size=max_size,
+        )
         in_f = model.roi_heads.box_predictor.cls_score.in_features
         model.roi_heads.box_predictor = FastRCNNPredictor(in_f, num_classes_with_bg)
-        return model
     elif arch == "maskrcnn_resnet50_fpn_v2":
         weights = torchvision.models.detection.MaskRCNN_ResNet50_FPN_V2_Weights.DEFAULT if pretrained else None
-        model = torchvision.models.detection.maskrcnn_resnet50_fpn_v2(weights=weights)
+        model = torchvision.models.detection.maskrcnn_resnet50_fpn_v2(
+            weights=weights,
+            min_size=min_size,
+            max_size=max_size,
+        )
         in_f = model.roi_heads.box_predictor.cls_score.in_features
         model.roi_heads.box_predictor = FastRCNNPredictor(in_f, num_classes_with_bg)
         in_m = model.roi_heads.mask_predictor.conv5_mask.in_channels
         model.roi_heads.mask_predictor = MaskRCNNPredictor(in_m, 256, num_classes_with_bg)
-        return model
-    raise ValueError(f"Kiến trúc R-CNN chưa hỗ trợ: {arch}")
+    else:
+        raise ValueError(f"Kiến trúc R-CNN chưa hỗ trợ: {arch}")
+
+    # Tùy chỉnh FPN anchor_generator để bổ sung scale nhỏ (16px) cho ảnh 224x224 & lỗi mảnh SCRATCH
+    if anchor_sizes:
+        sizes_tuple = tuple(tuple(int(s) for s in lvl) for lvl in anchor_sizes)
+        aspect_ratios = ((0.5, 1.0, 2.0),) * len(sizes_tuple)
+        old_num_anchors = model.rpn.anchor_generator.num_anchors_per_location()[0]
+        new_gen = AnchorGenerator(sizes=sizes_tuple, aspect_ratios=aspect_ratios)
+        model.rpn.anchor_generator = new_gen
+        new_num_anchors = new_gen.num_anchors_per_location()[0]
+        if new_num_anchors != old_num_anchors:
+            out_ch = model.backbone.out_channels
+            model.rpn.head = RPNHead(out_ch, new_num_anchors, conv_depth=2)
+
+    return model
 
 
 class RcnnRunner(BaseModelRunner):
+    def _build_optimizer(self, model: torch.nn.Module) -> torch.optim.Optimizer:
+        params = [p for p in model.parameters() if p.requires_grad]
+        opt_name = str(self.model_cfg.get("optimizer", "AdamW")).strip().lower()
+        if opt_name == "sgd":
+            return torch.optim.SGD(
+                params,
+                lr=float(self.model_cfg.get("lr", 0.005)),
+                momentum=float(self.model_cfg.get("momentum", 0.9)),
+                weight_decay=float(self.model_cfg.get("weight_decay", 5e-4)),
+            )
+        return torch.optim.AdamW(
+            params,
+            lr=float(self.model_cfg.get("lr", 1e-4)),
+            weight_decay=float(self.model_cfg.get("weight_decay", 1e-4)),
+        )
+
+    def _build_scheduler(self, optimizer: torch.optim.Optimizer, epochs: int):
+        warmup_epochs = max(0, int(self.model_cfg.get("warmup_epochs", 3)))
+        if warmup_epochs <= 0 or epochs <= warmup_epochs:
+            return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
+
+        warmup = torch.optim.lr_scheduler.LinearLR(
+            optimizer,
+            start_factor=0.1,
+            end_factor=1.0,
+            total_iters=warmup_epochs,
+        )
+        cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer,
+            T_max=max(1, epochs - warmup_epochs),
+            eta_min=float(self.model_cfg.get("min_lr", 1e-6)),
+        )
+        return torch.optim.lr_scheduler.SequentialLR(
+            optimizer,
+            schedulers=[warmup, cosine],
+            milestones=[warmup_epochs],
+        )
+
+    @torch.no_grad()
+    def _eval_val_coco_bbox(
+        self,
+        model: torch.nn.Module,
+        dl_val: DataLoader,
+        gt_val_json: Path,
+        device: torch.device,
+        use_amp: bool,
+        conf_thr: float = 0.001,
+    ) -> dict:
+        model.eval()
+        preds = []
+        for imgs, targets in dl_val:
+            imgs_dev = [im.to(device) for im in imgs]
+            with torch.amp.autocast("cuda", enabled=use_amp):
+                outputs = model(imgs_dev)
+            for out, tgt in zip(outputs, targets):
+                img_id = int(tgt["image_id"].item())
+                boxes = out["boxes"].detach().cpu().numpy()
+                scores = out["scores"].detach().cpu().numpy()
+                labels = out["labels"].detach().cpu().numpy().astype(int)
+                for i in range(len(boxes)):
+                    if scores[i] < conf_thr:
+                        continue
+                    x1, y1, x2, y2 = boxes[i]
+                    preds.append({
+                        "image_id": img_id,
+                        "category_id": int(labels[i]),
+                        "bbox": [
+                            round(float(x1), 2),
+                            round(float(y1), 2),
+                            round(float(max(0.0, x2 - x1)), 2),
+                            round(float(max(0.0, y2 - y1)), 2),
+                        ],
+                        "score": round(float(scores[i]), 5),
+                    })
+
+        tmp_pred = self.run_dir / "_val_preds_tmp.json"
+        with open(tmp_pred, "w", encoding="utf-8") as f:
+            json.dump(preds, f)
+        return evaluate_coco_predictions(gt_val_json, tmp_pred, iou_type="bbox")
+
     def train(self, clean_root: Path, train_root: Path) -> Path:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         task = self.model_cfg.get("task", "segment")
@@ -49,34 +161,43 @@ class RcnnRunner(BaseModelRunner):
             task=task,
             online_aug=online_flag,
         )
+        gt_val_json = clean_root / "annotations" / "instances_valid.json"
         ds_val = WaferCocoDataset(
             clean_root / "images" / "valid",
-            clean_root / "annotations" / "instances_valid.json",
-            task=task,
+            gt_val_json,
+            task="detect",  # Chỉ cần bbox + image_id để chấm val COCO mAP nhanh hơn
             online_aug=False,
         )
 
-        bs = int(self.model_cfg.get("batch", 4))
-        nw = int(self.model_cfg.get("workers", 2))
+        bs = int(self.model_cfg.get("batch", 8))
+        nw = int(self.model_cfg.get("workers", 4))
         dl_train = DataLoader(ds_train, batch_size=bs, shuffle=True, num_workers=nw, collate_fn=rcnn_collate_fn, pin_memory=True)
         dl_val = DataLoader(ds_val, batch_size=bs, shuffle=False, num_workers=nw, collate_fn=rcnn_collate_fn, pin_memory=True)
 
-        model = _build_torchvision_rcnn(arch, num_classes, pretrained=bool(self.model_cfg.get("pretrained", True)))
+        model = _build_torchvision_rcnn(
+            arch=arch,
+            num_classes_with_bg=num_classes,
+            pretrained=bool(self.model_cfg.get("pretrained", True)),
+            min_size=int(self.model_cfg.get("min_size", self.model_cfg.get("imgsz", 640))),
+            max_size=int(self.model_cfg.get("max_size", 1024)),
+            anchor_sizes=self.model_cfg.get("anchor_sizes"),
+        )
         model.to(device)
 
-        epochs = int(self.model_cfg.get("epochs", 40))
-        optimizer = torch.optim.AdamW(
-            [p for p in model.parameters() if p.requires_grad],
-            lr=float(self.model_cfg.get("lr", 2e-4)),
-            weight_decay=float(self.model_cfg.get("weight_decay", 1e-4)),
-        )
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
+        epochs = int(self.model_cfg.get("epochs", 38))
+        optimizer = self._build_optimizer(model)
+        scheduler = self._build_scheduler(optimizer, epochs)
+        grad_clip_norm = float(self.model_cfg.get("grad_clip_norm", 10.0))
         use_amp = bool(self.model_cfg.get("amp", True)) and device.type == "cuda"
-        scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+        scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
-        best_val_loss = float("inf")
-        patience = int(self.model_cfg.get("patience", 12))
-        bad_epochs = 0
+        metric_key = str(self.model_cfg.get("early_stop_metric", "mAP50"))
+        eval_every = max(1, int(self.model_cfg.get("eval_every", 1)))
+        patience = int(self.model_cfg.get("patience", 10))
+        conf_thr = float(self.base_cfg.get("eval", {}).get("conf_threshold", 0.001))
+
+        best_val_metric = -1.0
+        bad_evals = 0
         best_path = self.run_dir / "weights" / "best.pth"
         last_path = self.run_dir / "weights" / "last.pth"
         best_path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,44 +206,64 @@ class RcnnRunner(BaseModelRunner):
         for ep in range(1, epochs + 1):
             model.train()
             tr_loss = 0.0
+            cur_lr = optimizer.param_groups[0]["lr"]
             for imgs, targets in tqdm(dl_train, desc=f"Epoch {ep}/{epochs} [train]", leave=False):
                 imgs = [im.to(device) for im in imgs]
                 targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
                 optimizer.zero_grad(set_to_none=True)
-                with torch.cuda.amp.autocast(enabled=use_amp):
+                with torch.amp.autocast("cuda", enabled=use_amp):
                     loss_dict = model(imgs, targets)
                     loss = sum(loss_dict.values())
                 scaler.scale(loss).backward()
+                if grad_clip_norm > 0:
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_clip_norm)
                 scaler.step(optimizer)
                 scaler.update()
                 tr_loss += float(loss.item())
             scheduler.step()
             tr_loss /= max(1, len(dl_train))
 
-            val_loss = 0.0
-            with torch.no_grad():
-                for imgs, targets in dl_val:
-                    imgs = [im.to(device) for im in imgs]
-                    targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
-                    with torch.cuda.amp.autocast(enabled=use_amp):
-                        loss_dict = model(imgs, targets)
-                        loss = sum(loss_dict.values())
-                    val_loss += float(loss.item())
-            val_loss /= max(1, len(dl_val))
-            history.append({"epoch": ep, "train_loss": round(tr_loss, 4), "val_loss": round(val_loss, 4)})
-            print(f"[R-CNN] Epoch {ep:03d}/{epochs} | train_loss={tr_loss:.4f} | val_loss={val_loss:.4f}")
-
             torch.save(model.state_dict(), last_path)
-            if val_loss < best_val_loss:
-                best_val_loss = val_loss
-                bad_epochs = 0
-                torch.save(model.state_dict(), best_path)
-                print(f"[R-CNN] -> Cập nhật best checkpoint tại epoch {ep} (val_loss={best_val_loss:.4f})")
+            entry = {"epoch": ep, "lr": round(cur_lr, 7), "train_loss": round(tr_loss, 4)}
+
+            if ep % eval_every == 0 or ep == epochs:
+                val_stats = self._eval_val_coco_bbox(model, dl_val, gt_val_json, device, use_amp, conf_thr=conf_thr)
+                val_map50 = float(val_stats.get("mAP50", 0.0))
+                val_map50_95 = float(val_stats.get("mAP50_95", 0.0))
+                val_sez = float(val_stats.get("per_class_AP50", {}).get("SEZ BURNT", 0.0))
+                score = val_map50_95 if metric_key == "mAP50_95" else val_map50
+
+                entry["val_mAP50"] = round(val_map50, 4)
+                entry["val_mAP50_95"] = round(val_map50_95, 4)
+                entry["val_SEZ_BURNT_AP50"] = round(val_sez, 4)
+                print(
+                    f"[R-CNN] Epoch {ep:03d}/{epochs} | lr={cur_lr:.2e} | train_loss={tr_loss:.4f} | "
+                    f"val_mAP50={val_map50:.4f} | val_mAP50:95={val_map50_95:.4f} | val_SEZ={val_sez:.4f}"
+                )
+
+                if score > best_val_metric:
+                    best_val_metric = score
+                    bad_evals = 0
+                    torch.save(model.state_dict(), best_path)
+                    print(f"[R-CNN] -> Cập nhật best checkpoint tại epoch {ep} (val_{metric_key}={best_val_metric:.4f})")
+                else:
+                    bad_evals += 1
+                    if bad_evals >= patience:
+                        history.append(entry)
+                        print(f"[R-CNN] Early stopping tại epoch {ep} (best val_{metric_key}={best_val_metric:.4f})")
+                        break
             else:
-                bad_epochs += 1
-                if bad_epochs >= patience:
-                    print(f"[R-CNN] Early stopping tại epoch {ep} (best val_loss={best_val_loss:.4f})")
-                    break
+                print(f"[R-CNN] Epoch {ep:03d}/{epochs} | lr={cur_lr:.2e} | train_loss={tr_loss:.4f}")
+
+            history.append(entry)
+
+        tmp_pred = self.run_dir / "_val_preds_tmp.json"
+        if tmp_pred.is_file():
+            tmp_pred.unlink()
+
+        if not best_path.is_file() and last_path.is_file():
+            torch.save(torch.load(last_path, map_location="cpu"), best_path)
 
         with open(self.run_dir / "train_history.json", "w", encoding="utf-8") as f:
             json.dump(history, f, indent=2)
@@ -135,7 +276,14 @@ class RcnnRunner(BaseModelRunner):
         num_classes = int(self.base_cfg["num_classes"]) + 1
         conf_thr = float(self.base_cfg.get("eval", {}).get("conf_threshold", 0.001))
 
-        model = _build_torchvision_rcnn(arch, num_classes, pretrained=False)
+        model = _build_torchvision_rcnn(
+            arch=arch,
+            num_classes_with_bg=num_classes,
+            pretrained=False,
+            min_size=int(self.model_cfg.get("min_size", self.model_cfg.get("imgsz", 640))),
+            max_size=int(self.model_cfg.get("max_size", 1024)),
+            anchor_sizes=self.model_cfg.get("anchor_sizes"),
+        )
         model.load_state_dict(torch.load(weights_path, map_location=device))
         model.to(device).eval()
 
@@ -182,7 +330,14 @@ class RcnnRunner(BaseModelRunner):
         imgsz = int(self.model_cfg.get("imgsz", self.base_cfg.get("imgsz", 640)))
         num_classes = int(self.base_cfg["num_classes"]) + 1
 
-        model = _build_torchvision_rcnn(arch, num_classes, pretrained=False)
+        model = _build_torchvision_rcnn(
+            arch=arch,
+            num_classes_with_bg=num_classes,
+            pretrained=False,
+            min_size=int(self.model_cfg.get("min_size", imgsz)),
+            max_size=int(self.model_cfg.get("max_size", 1024)),
+            anchor_sizes=self.model_cfg.get("anchor_sizes"),
+        )
         model.load_state_dict(torch.load(weights_path, map_location=device))
         model.to(device).eval()
 
