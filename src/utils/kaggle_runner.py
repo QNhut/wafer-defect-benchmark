@@ -194,7 +194,7 @@ def train_dataset_model(
     print(">> Running:", " ".join(cmd))
     print("=" * 72)
     try:
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})
     finally:
         gc.collect()
         if torch.cuda.is_available():

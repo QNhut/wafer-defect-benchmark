@@ -51,9 +51,11 @@ def _prepare_rfdetr_coco_dir(clean_root: Path, train_root: Path, work_dir: Path)
         src_json = get_split_coco_json(root, sp)
 
         coco = load_coco_json(src_json)
-        # Đảm bảo supercategory có mặt cho mọi category theo chuẩn Roboflow COCO
+        # Đảm bảo supercategory & iscrowd có mặt đầy đủ theo chuẩn Roboflow COCO của RF-DETR
         for c in coco.get("categories", []):
             c.setdefault("supercategory", "wafer_defect")
+        for a in coco.get("annotations", []):
+            a.setdefault("iscrowd", 0)
         with open(sp_dir / "_annotations.coco.json", "w", encoding="utf-8") as f:
             json.dump(coco, f, ensure_ascii=False)
 
@@ -132,8 +134,8 @@ class RfDetrRunner(BaseModelRunner):
             "dataset_dir": str(ds_dir),
             "output_dir": str(out_dir),
             "epochs": int(self.model_cfg.get("epochs", 40)),
-            "batch_size": int(self.model_cfg.get("batch", 4)),
-            "grad_accum_steps": int(self.model_cfg.get("grad_accum_steps", 4)),
+            "batch_size": int(self.model_cfg.get("batch", 2)),
+            "grad_accum_steps": int(self.model_cfg.get("grad_accum_steps", 8)),
             "lr": float(self.model_cfg.get("lr", 1e-4)),
             "lr_encoder": float(self.model_cfg.get("lr_encoder", 1.5e-4)),
             "weight_decay": float(self.model_cfg.get("weight_decay", 1e-4)),
@@ -141,17 +143,37 @@ class RfDetrRunner(BaseModelRunner):
             "early_stopping": True,
             "early_stopping_patience": int(self.model_cfg.get("patience", 10)),
             "num_workers": int(self.model_cfg.get("workers", 2)),
-            "device": "cuda" if torch.cuda.is_available() else "cpu",
             "tensorboard": False,
             "wandb": False,
         }
         if self.model_cfg.get("resolution"):
             desired_kwargs["resolution"] = int(self.model_cfg["resolution"])
 
-        # Lọc an toàn theo chữ ký hàm train nếu không có **kwargs
-        sig = inspect.signature(model.train)
-        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-        train_kwargs = desired_kwargs if has_var_kw else {k: v for k, v in desired_kwargs.items() if k in sig.parameters}
+        # Lọc chặt theo Pydantic SegmentationTrainConfig / TrainConfig (rfdetr cấm extra fields!)
+        allowed_fields = None
+        try:
+            from rfdetr import config as rf_cfg_mod
+            cfg_cls = (
+                getattr(rf_cfg_mod, "SegmentationTrainConfig", None)
+                if self.model_cfg.get("task") == "segment"
+                else getattr(rf_cfg_mod, "TrainConfig", None)
+            ) or getattr(rf_cfg_mod, "TrainConfig", None)
+            if cfg_cls is not None:
+                fields = getattr(cfg_cls, "model_fields", None) or getattr(cfg_cls, "__fields__", None)
+                if fields:
+                    allowed_fields = set(fields.keys())
+        except Exception:
+            allowed_fields = None
+
+        if allowed_fields is not None:
+            dropped = sorted(k for k in desired_kwargs if k not in allowed_fields)
+            if dropped:
+                print(f"[RF-DETR] Bỏ qua tham số không có trong TrainConfig: {dropped}")
+            train_kwargs = {k: v for k, v in desired_kwargs.items() if k in allowed_fields}
+        else:
+            sig = inspect.signature(model.train)
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            train_kwargs = desired_kwargs if has_var_kw else {k: v for k, v in desired_kwargs.items() if k in sig.parameters}
 
         try:
             model.train(**train_kwargs)

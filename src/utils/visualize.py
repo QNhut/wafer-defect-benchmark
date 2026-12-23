@@ -356,8 +356,11 @@ def plot_confusion_matrix(cm: np.ndarray, labels: List[str], title: str = "Confu
 def plot_model_comparison(
     exp_dirs: Union[Path, str, Sequence[Union[Path, str]]],
     split: str = "test",
+    clean_root: Optional[Union[Path, str]] = None,
+    conf_thr: float = 0.25,
+    iou_thr: float = 0.50,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Vẽ biểu đồ & trả về bảng so sánh tổng hợp + per-class AP@50 từ 1 hoặc nhiều thư mục nguồn."""
+    """Vẽ biểu đồ & trả về bảng so sánh tổng hợp (gồm mAP, AR@100, Recall/Precision/F1) + per-class AP@50."""
     if isinstance(exp_dirs, (str, Path)):
         roots = [Path(exp_dirs)]
     else:
@@ -375,6 +378,9 @@ def plot_model_comparison(
                 key = mp.parent.name
             by_run[key] = mp
 
+    gt_path = get_split_coco_json(Path(clean_root), split) if clean_root else None
+    has_gt = bool(gt_path and gt_path.is_file())
+
     rows = []
     per_cls_rows = []
     for mp in [by_run[k] for k in sorted(by_run.keys())]:
@@ -383,6 +389,20 @@ def plot_model_comparison(
         sg = m.get("segm", {})
         eff = m.get("efficiency", {})
         res_bb = m.get("bbox_by_res", {})
+
+        recall_val = np.nan
+        prec_val = np.nan
+        f1_val = np.nan
+        pred_path = mp.parent / f"preds_{split}_coco.json"
+        if has_gt and pred_path.is_file():
+            _, _, img_errors = compute_confusion_matrix(gt_path, pred_path, conf_thr=conf_thr, iou_thr=iou_thr)
+            tp = sum(e["tp"] for e in img_errors)
+            fn = sum(e["fn"] for e in img_errors)
+            fp = sum(e["fp"] for e in img_errors)
+            prec_val = tp / max(1, tp + fp)
+            recall_val = tp / max(1, tp + fn)
+            f1_val = (2.0 * prec_val * recall_val) / max(1e-9, prec_val + recall_val)
+
         rows.append({
             "run_name": m["run_name"],
             "model": m["model"],
@@ -392,8 +412,12 @@ def plot_model_comparison(
             "bbox_mAP50_95": bb.get("mAP50_95", 0.0),
             "bbox_mAP75": bb.get("mAP75", 0.0),
             "bbox_AR100": bb.get("AR100", 0.0),
+            "Recall": round(float(recall_val), 4) if not np.isnan(recall_val) else np.nan,
+            "Precision": round(float(prec_val), 4) if not np.isnan(prec_val) else np.nan,
+            "F1": round(float(f1_val), 4) if not np.isnan(f1_val) else np.nan,
             "segm_mAP50": sg.get("mAP50", np.nan),
             "segm_mAP50_95": sg.get("mAP50_95", np.nan),
+            "segm_AR100": sg.get("AR100", np.nan),
             "mAP50_224": res_bb.get("res_224x224", {}).get("mAP50", np.nan),
             "mAP50_gt224": res_bb.get("res_gt_224", {}).get("mAP50", np.nan),
             "params_M": eff.get("params_m", np.nan),
@@ -405,27 +429,31 @@ def plot_model_comparison(
         per_cls_rows.append(cls_row)
 
     if not rows:
-        print(f"[INFO] Chưa tìm thấy metrics_{split}.json trong {exp_dir}")
+        print(f"[INFO] Chưa tìm thấy metrics_{split}.json trong {exp_dirs}")
         return pd.DataFrame(), pd.DataFrame()
 
     df = pd.DataFrame(rows).sort_values("bbox_mAP50_95", ascending=False).reset_index(drop=True)
     df_cls = pd.DataFrame(per_cls_rows).set_index("model").reindex(df["model"])
 
-    # Biểu đồ 1: mAP tổng quan + Speed vs Accuracy
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    # Biểu đồ 1: mAP & Recall tổng quan + Speed vs Accuracy
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5))
     x = np.arange(len(df))
-    w = 0.28
-    axes[0].bar(x - w, df["bbox_mAP50"], width=w, label="BBox mAP@50")
-    axes[0].bar(x, df["bbox_mAP50_95"], width=w, label="BBox mAP@50:95")
-    if df["segm_mAP50_95"].notna().any():
-        axes[0].bar(x + w, df["segm_mAP50_95"].fillna(0), width=w, label="Segm mAP@50:95")
+    has_recall = df["Recall"].notna().any()
+    w = 0.22
+    axes[0].bar(x - 1.5 * w, df["bbox_mAP50"], width=w, label="BBox mAP@50")
+    axes[0].bar(x - 0.5 * w, df["bbox_mAP50_95"], width=w, label="BBox mAP@50:95")
+    axes[0].bar(x + 0.5 * w, df["bbox_AR100"], width=w, label="BBox AR@100 (Recall)")
+    if has_recall:
+        axes[0].bar(x + 1.5 * w, df["Recall"].fillna(0), width=w, label=f"Recall@{conf_thr}")
+    elif df["segm_mAP50_95"].notna().any():
+        axes[0].bar(x + 1.5 * w, df["segm_mAP50_95"].fillna(0), width=w, label="Segm mAP@50:95")
     axes[0].set_xticks(x)
     axes[0].set_xticklabels(df["model"], rotation=20, ha="right")
     axes[0].set_ylim(0, 1.0)
     axes[0].set_ylabel("Score")
-    axes[0].set_title(f"So sánh mAP giữa các mô hình ({split})")
+    axes[0].set_title(f"So sánh mAP & Recall giữa các mô hình ({split})")
     axes[0].grid(True, axis="y", alpha=0.3)
-    axes[0].legend()
+    axes[0].legend(fontsize=8.5)
 
     sizes = df["params_M"].fillna(10).clip(lower=3) * 12
     axes[1].scatter(df["FPS"], df["bbox_mAP50_95"], s=sizes, alpha=0.8)
@@ -527,20 +555,21 @@ def plot_segmentation_comparison(
     df_seg = pd.DataFrame(rows).sort_values("segm_mAP50_95", ascending=False).reset_index(drop=True)
     df_seg_cls = pd.DataFrame(per_cls_rows).set_index("model").reindex(df_seg["model"])
 
-    # Biểu đồ 1: So sánh Mask mAP50, Mask mAP50:95 & BBox mAP50:95
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    # Biểu đồ 1: So sánh Mask mAP50, Mask mAP50:95, Mask AR@100 (Recall) & BBox mAP50:95
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5))
     x = np.arange(len(df_seg))
-    w = 0.26
-    axes[0].bar(x - w, df_seg["segm_mAP50"], width=w, label="Mask mAP@50")
-    axes[0].bar(x, df_seg["segm_mAP50_95"], width=w, label="Mask mAP@50:95")
-    axes[0].bar(x + w, df_seg["bbox_mAP50_95"], width=w, label="BBox mAP@50:95")
+    w = 0.21
+    axes[0].bar(x - 1.5 * w, df_seg["segm_mAP50"], width=w, label="Mask mAP@50")
+    axes[0].bar(x - 0.5 * w, df_seg["segm_mAP50_95"], width=w, label="Mask mAP@50:95")
+    axes[0].bar(x + 0.5 * w, df_seg["segm_AR100"], width=w, label="Mask AR@100 (Recall)")
+    axes[0].bar(x + 1.5 * w, df_seg["bbox_mAP50_95"], width=w, label="BBox mAP@50:95")
     axes[0].set_xticks(x)
     axes[0].set_xticklabels(df_seg["model"], rotation=20, ha="right")
     axes[0].set_ylim(0, 1.0)
     axes[0].set_ylabel("Score")
-    axes[0].set_title(f"So sánh Instance Segmentation (Mask) — {split}")
+    axes[0].set_title(f"So sánh Instance Segmentation (Mask mAP & Recall) — {split}")
     axes[0].grid(True, axis="y", alpha=0.3)
-    axes[0].legend()
+    axes[0].legend(fontsize=8.5)
 
     sizes = df_seg["params_M"].fillna(10).clip(lower=3) * 12
     axes[1].scatter(df_seg["FPS"], df_seg["segm_mAP50_95"], s=sizes, alpha=0.85, color="darkorange")
