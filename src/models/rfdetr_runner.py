@@ -51,11 +51,30 @@ def _prepare_rfdetr_coco_dir(clean_root: Path, train_root: Path, work_dir: Path)
         src_json = get_split_coco_json(root, sp)
 
         coco = load_coco_json(src_json)
-        # Đảm bảo supercategory & iscrowd có mặt đầy đủ theo chuẩn Roboflow COCO của RF-DETR
-        for c in coco.get("categories", []):
-            c.setdefault("supercategory", "wafer_defect")
+        # Chuẩn hóa category_id về 0..(K-1) liên tục theo chuẩn Roboflow COCO của RF-DETR
+        # để tránh lỗi out-of-bounds (target == num_classes) ở classification head
+        orig_cats = sorted(coco.get("categories", []), key=lambda c: int(c["id"]))
+        old_to_new = {int(c["id"]): idx for idx, c in enumerate(orig_cats)}
+        new_cats = [
+            {
+                "id": idx,
+                "name": c["name"],
+                "supercategory": c.get("supercategory") or "wafer_defect",
+            }
+            for idx, c in enumerate(orig_cats)
+        ]
+        new_anns = []
         for a in coco.get("annotations", []):
-            a.setdefault("iscrowd", 0)
+            cid = int(a["category_id"])
+            if cid not in old_to_new:
+                continue
+            a_copy = dict(a)
+            a_copy["category_id"] = old_to_new[cid]
+            a_copy.setdefault("iscrowd", 0)
+            new_anns.append(a_copy)
+
+        coco["categories"] = new_cats
+        coco["annotations"] = new_anns
         with open(sp_dir / "_annotations.coco.json", "w", encoding="utf-8") as f:
             json.dump(coco, f, ensure_ascii=False)
 
@@ -67,7 +86,11 @@ def _prepare_rfdetr_coco_dir(clean_root: Path, train_root: Path, work_dir: Path)
     return ds_dir
 
 
-def _build_rfdetr_model(arch: str = "RFDETRSegLarge", weights_path: str = None):
+def _build_rfdetr_model(
+    arch: str = "RFDETRSegLarge",
+    weights_path: str = None,
+    num_classes: int = None,
+):
     try:
         import rfdetr
     except ImportError as exc:
@@ -79,15 +102,19 @@ def _build_rfdetr_model(arch: str = "RFDETRSegLarge", weights_path: str = None):
     if cls is None:
         raise ValueError(f"Không tìm thấy kiến trúc {arch} trong gói `rfdetr`.")
 
-    if not weights_path:
-        return cls()
-
+    init_kwargs = {}
     sig = inspect.signature(cls.__init__)
-    if "pretrain_weights" in sig.parameters:
-        return cls(pretrain_weights=str(weights_path))
-    if "weights" in sig.parameters:
-        return cls(weights=str(weights_path))
-    return cls(pretrain_weights=str(weights_path))
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+    if weights_path:
+        if "pretrain_weights" in sig.parameters or has_var_kw:
+            init_kwargs["pretrain_weights"] = str(weights_path)
+        elif "weights" in sig.parameters:
+            init_kwargs["weights"] = str(weights_path)
+        if num_classes is not None and ("num_classes" in sig.parameters or has_var_kw):
+            init_kwargs["num_classes"] = int(num_classes)
+
+    return cls(**init_kwargs)
 
 
 def _parse_rfdetr_log_to_history(out_dir: Path, history_path: Path) -> None:
@@ -124,6 +151,13 @@ def _parse_rfdetr_log_to_history(out_dir: Path, history_path: Path) -> None:
 class RfDetrRunner(BaseModelRunner):
     def train(self, clean_root: Path, train_root: Path) -> Path:
         arch = self.model_cfg.get("arch", "RFDETRSegLarge")
+        torch.backends.cudnn.deterministic = False
+        torch.backends.cudnn.benchmark = True
+        try:
+            torch.use_deterministic_algorithms(False)
+        except Exception:
+            pass
+
         ds_dir = _prepare_rfdetr_coco_dir(clean_root, train_root, self.run_dir)
         out_dir = self.run_dir / "rfdetr_train"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -216,8 +250,9 @@ class RfDetrRunner(BaseModelRunner):
         img_dir = get_split_images_dir(clean_root, split)
         gt_cat_ids = sorted(int(c["id"]) for c in coco_gt["categories"])
         min_cat_id = gt_cat_ids[0] if gt_cat_ids else 1
+        num_classes = len(gt_cat_ids) or int(self.base_cfg.get("num_classes", 7))
 
-        model = _build_rfdetr_model(arch=arch, weights_path=str(weights_path))
+        model = _build_rfdetr_model(arch=arch, weights_path=str(weights_path), num_classes=num_classes)
         if hasattr(model, "optimize_for_inference"):
             try:
                 model.optimize_for_inference()
@@ -270,8 +305,9 @@ class RfDetrRunner(BaseModelRunner):
 
     def profile_efficiency(self, weights_path: Path) -> dict:
         arch = self.model_cfg.get("arch", "RFDETRSegLarge")
-        imgsz = int(self.model_cfg.get("imgsz", 576))
-        model = _build_rfdetr_model(arch=arch, weights_path=str(weights_path))
+        imgsz = int(self.model_cfg.get("imgsz", 504))
+        num_classes = int(self.base_cfg.get("num_classes", 7))
+        model = _build_rfdetr_model(arch=arch, weights_path=str(weights_path), num_classes=num_classes)
 
         inner_mod = getattr(getattr(model, "model", None), "model", None) or getattr(model, "model", None)
         params_m = (
