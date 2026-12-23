@@ -190,6 +190,27 @@ def find_clean_data_root(
             return found
 
     # 4. Kiểm tra các vị trí mặc định ở Local / Colab
+    if dataset_hint:
+        hint_norm = dataset_hint.lower().replace("-", "_")
+        aug_local = Path("data/augmented")
+        if aug_local.is_dir():
+            # Ưu tiên thư mục đã giải nén khớp dataset_hint
+            for p in sorted(aug_local.iterdir()):
+                if p.is_dir() and hint_norm in p.name.lower().replace("-", "_"):
+                    found = _find_valid_clean_dir_under(p, max_depth=3)
+                    if found:
+                        return found
+            # Nếu chỉ mới có file .zip trong data/augmented/ -> tự giải nén
+            for z in sorted(aug_local.glob("*.zip")):
+                if hint_norm in z.name.lower().replace("-", "_"):
+                    extract_dir = aug_local / z.stem
+                    extract_dir.mkdir(parents=True, exist_ok=True)
+                    with zipfile.ZipFile(z, "r") as zf:
+                        zf.extractall(extract_dir)
+                    found = _find_valid_clean_dir_under(extract_dir, max_depth=3)
+                    if found:
+                        return found
+
     local_candidates = [
         Path("data/clean_v3"),
         Path("data/wafer_defect_clean_v3"),
