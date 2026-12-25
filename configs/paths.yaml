@@ -6,5 +6,9 @@ experiments_root: null
 
 # Gợi ý tên thư mục dataset khi upload lên Kaggle Dataset
 kaggle_dataset_hints:
+  - dataset-wafer-defect
+  - Dataset_wafer_defect
+  - wafer-defect-capped-balanced
+  - wafer_defect_capped_balanced
   - wafer-defect-clean-v3
   - wafer_defect_clean_v3

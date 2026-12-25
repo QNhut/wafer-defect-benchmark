@@ -3,9 +3,13 @@ family: rfdetr
 task: segment
 arch: RFDETRSegLarge
 imgsz: 504
+resolution: 504
 epochs: 40
 batch: 2
 grad_accum_steps: 8
+gradient_checkpointing: true
+multi_scale: false
+checkpoint_interval: 999
 lr: 0.0001
 lr_encoder: 0.00015
 weight_decay: 0.0001

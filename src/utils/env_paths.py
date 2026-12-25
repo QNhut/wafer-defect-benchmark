@@ -19,6 +19,7 @@ _SKIP_SEARCH_DIRS = {
     ".git",
     "__pycache__",
     ".ipynb_checkpoints",
+    "__MACOSX",
 }
 
 
@@ -84,16 +85,37 @@ def _is_valid_clean_dir(p: Path) -> bool:
     )
 
 
-def _find_valid_clean_dir_under(root: Path, max_depth: int = 5) -> Optional[Path]:
-    """BFS tìm thư mục clean_v3 hợp lệ bên dưới `root` (bỏ qua images/labels để nhanh)."""
+def _hint_matches_name(dir_name: str, dataset_hint: str) -> bool:
+    """So khớp tên thư mục với dataset_hint (hỗ trợ cả dạng đầy đủ lẫn rút gọn như capped_balanced)."""
+    d_norm = dir_name.lower().replace("-", "_")
+    h_norm = dataset_hint.lower().replace("-", "_")
+    if h_norm in d_norm:
+        return True
+    # Hỗ trợ alias như wafer_defect_clean_capped_balanced -> wafer_defect_capped_balanced
+    h_short = h_norm.replace("wafer_defect_clean_", "").replace("wafer_defect_", "")
+    return bool(h_short) and h_short in d_norm
+
+
+def _find_valid_clean_dir_under(
+    root: Path,
+    max_depth: int = 5,
+    dataset_hint: Optional[str] = None,
+) -> Optional[Path]:
+    """BFS tìm thư mục dataset hợp lệ bên dưới `root` (ưu tiên khớp dataset_hint nếu có)."""
     if not root.is_dir():
         return None
 
+    first_valid: Optional[Path] = None
     queue = deque([(root, 0)])
     while queue:
         cur, depth = queue.popleft()
         if _is_valid_clean_dir(cur):
-            return cur.resolve()
+            resolved = cur.resolve()
+            if not dataset_hint or _hint_matches_name(cur.name, dataset_hint):
+                return resolved
+            if first_valid is None:
+                first_valid = resolved
+            continue
         if depth >= max_depth:
             continue
         try:
@@ -103,7 +125,7 @@ def _find_valid_clean_dir_under(root: Path, max_depth: int = 5) -> Optional[Path
         for sub in children:
             if sub.is_dir() and sub.name not in _SKIP_SEARCH_DIRS:
                 queue.append((sub, depth + 1))
-    return None
+    return None if dataset_hint else first_valid
 
 
 def _load_paths_cfg(paths_cfg_path: str) -> dict:
@@ -150,19 +172,21 @@ def find_clean_data_root(
         p = Path(str(explicit_root).strip()).expanduser().resolve()
         if p.is_file() and p.suffix.lower() == ".zip":
             extract_target = p.parent
-            found = _find_valid_clean_dir_under(extract_target, max_depth=3)
+            found = _find_valid_clean_dir_under(extract_target, max_depth=3, dataset_hint=dataset_hint)
             if not found:
                 with zipfile.ZipFile(p, "r") as zf:
                     zf.extractall(extract_target)
-                found = _find_valid_clean_dir_under(extract_target, max_depth=3)
+                found = _find_valid_clean_dir_under(extract_target, max_depth=3, dataset_hint=dataset_hint)
             if found:
                 return found
-        found = _find_valid_clean_dir_under(p, max_depth=4)
+        found = _find_valid_clean_dir_under(p, max_depth=4, dataset_hint=dataset_hint)
+        if not found and dataset_hint:
+            found = _find_valid_clean_dir_under(p, max_depth=4)
         if found:
             return found
         raise FileNotFoundError(
-            f"Không tìm thấy dữ liệu clean_v3 hợp lệ (cần có images/train và "
-            f"annotations/instances_train.json) tại: {p}"
+            f"Không tìm thấy dữ liệu hợp lệ (cần có images/train và "
+            f"annotations/instances_train.json, hint={dataset_hint}) tại: {p}"
         )
 
     # 2. Ưu tiên biến môi trường (được thiết lập từ Cell 1 của notebook hoặc shell)
@@ -173,11 +197,13 @@ def find_clean_data_root(
     ).strip()
     if env_root:
         p = Path(env_root).expanduser().resolve()
-        found = _find_valid_clean_dir_under(p, max_depth=4)
+        found = _find_valid_clean_dir_under(p, max_depth=4, dataset_hint=dataset_hint)
+        if not found and dataset_hint:
+            found = _find_valid_clean_dir_under(p, max_depth=4)
         if found:
             return found
         raise FileNotFoundError(
-            f"Biến môi trường CLEAN_DATA_ROOT={p} không chứa dữ liệu clean_v3 hợp lệ "
+            f"Biến môi trường CLEAN_DATA_ROOT={p} không chứa dữ liệu hợp lệ "
             "(cần có images/train và annotations/instances_train.json)."
         )
 
@@ -185,24 +211,38 @@ def find_clean_data_root(
     cfg = _load_paths_cfg(paths_cfg_path)
     if cfg.get("clean_data_root"):
         p = Path(str(cfg["clean_data_root"]).strip()).expanduser().resolve()
-        found = _find_valid_clean_dir_under(p, max_depth=4)
+        found = _find_valid_clean_dir_under(p, max_depth=4, dataset_hint=dataset_hint)
         if found:
             return found
 
     # 4. Kiểm tra các vị trí mặc định ở Local / Colab
     if dataset_hint:
-        hint_norm = dataset_hint.lower().replace("-", "_")
+        # 4a. Kiểm tra data/clean/ (hỗ trợ cả thư mục đã giải nén và file .zip như Dataset_wafer_defect.zip)
+        clean_local = Path("data/clean")
+        if clean_local.is_dir():
+            found = _find_valid_clean_dir_under(clean_local, max_depth=3, dataset_hint=dataset_hint)
+            if found:
+                return found
+            for z in sorted(clean_local.glob("*.zip")):
+                extract_dir = clean_local / z.stem
+                if not extract_dir.exists():
+                    extract_dir.mkdir(parents=True, exist_ok=True)
+                    with zipfile.ZipFile(z, "r") as zf:
+                        zf.extractall(extract_dir)
+                found = _find_valid_clean_dir_under(extract_dir, max_depth=3, dataset_hint=dataset_hint)
+                if found:
+                    return found
+
+        # 4b. Kiểm tra data/augmented/
         aug_local = Path("data/augmented")
         if aug_local.is_dir():
-            # Ưu tiên thư mục đã giải nén khớp dataset_hint
             for p in sorted(aug_local.iterdir()):
-                if p.is_dir() and hint_norm in p.name.lower().replace("-", "_"):
+                if p.is_dir() and _hint_matches_name(p.name, dataset_hint):
                     found = _find_valid_clean_dir_under(p, max_depth=3)
                     if found:
                         return found
-            # Nếu chỉ mới có file .zip trong data/augmented/ -> tự giải nén
             for z in sorted(aug_local.glob("*.zip")):
-                if hint_norm in z.name.lower().replace("-", "_"):
+                if _hint_matches_name(z.name, dataset_hint):
                     extract_dir = aug_local / z.stem
                     extract_dir.mkdir(parents=True, exist_ok=True)
                     with zipfile.ZipFile(z, "r") as zf:
@@ -212,12 +252,13 @@ def find_clean_data_root(
                         return found
 
     local_candidates = [
+        Path("data/clean"),
         Path("data/clean_v3"),
         Path("data/wafer_defect_clean_v3"),
         Path("/content/wafer_defect_clean_v3"),
     ]
     for c in local_candidates:
-        found = _find_valid_clean_dir_under(c, max_depth=2)
+        found = _find_valid_clean_dir_under(c, max_depth=3, dataset_hint=dataset_hint)
         if found:
             return found
 
@@ -225,19 +266,16 @@ def find_clean_data_root(
     kaggle_in = Path("/kaggle/input")
     if kaggle_in.is_dir():
         if dataset_hint:
-            hint_norm = dataset_hint.lower().replace("-", "_")
-            for p in sorted(kaggle_in.rglob("*")):
-                if p.is_dir() and hint_norm in p.name.lower().replace("-", "_"):
-                    found = _find_valid_clean_dir_under(p, max_depth=3)
-                    if found:
-                        return found
-
-        for hint in cfg.get("kaggle_dataset_hints", []):
-            found = _find_valid_clean_dir_under(kaggle_in / hint, max_depth=3)
+            found = _find_valid_clean_dir_under(kaggle_in, max_depth=6, dataset_hint=dataset_hint)
             if found:
                 return found
 
-        found = _find_valid_clean_dir_under(kaggle_in, max_depth=5)
+        for hint in cfg.get("kaggle_dataset_hints", []):
+            found = _find_valid_clean_dir_under(kaggle_in / hint, max_depth=4, dataset_hint=dataset_hint)
+            if found:
+                return found
+
+        found = _find_valid_clean_dir_under(kaggle_in, max_depth=6)
         if found:
             return found
 

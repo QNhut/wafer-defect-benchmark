@@ -1,3 +1,4 @@
+import gc
 import inspect
 import json
 import os
@@ -151,6 +152,7 @@ def _parse_rfdetr_log_to_history(out_dir: Path, history_path: Path) -> None:
 class RfDetrRunner(BaseModelRunner):
     def train(self, clean_root: Path, train_root: Path) -> Path:
         arch = self.model_cfg.get("arch", "RFDETRSegLarge")
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         torch.backends.cudnn.deterministic = False
         torch.backends.cudnn.benchmark = True
         try:
@@ -174,12 +176,17 @@ class RfDetrRunner(BaseModelRunner):
             "lr_encoder": float(self.model_cfg.get("lr_encoder", 1.5e-4)),
             "weight_decay": float(self.model_cfg.get("weight_decay", 1e-4)),
             "warmup_epochs": float(self.model_cfg.get("warmup_epochs", 2.0)),
+            "gradient_checkpointing": bool(self.model_cfg.get("gradient_checkpointing", True)),
+            "multi_scale": bool(self.model_cfg.get("multi_scale", False)),
+            "checkpoint_interval": int(self.model_cfg.get("checkpoint_interval", 999)),
             "early_stopping": True,
             "early_stopping_patience": int(self.model_cfg.get("patience", 10)),
             "num_workers": int(self.model_cfg.get("workers", 2)),
             "tensorboard": False,
             "wandb": False,
         }
+        if torch.cuda.is_available():
+            desired_kwargs["device"] = "cuda:0"
         if self.model_cfg.get("resolution"):
             desired_kwargs["resolution"] = int(self.model_cfg["resolution"])
 
@@ -212,6 +219,10 @@ class RfDetrRunner(BaseModelRunner):
         try:
             model.train(**train_kwargs)
         finally:
+            del model
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
             if ds_dir.exists():
                 shutil.rmtree(ds_dir, ignore_errors=True)
 
@@ -301,6 +312,10 @@ class RfDetrRunner(BaseModelRunner):
         out_json.parent.mkdir(parents=True, exist_ok=True)
         with open(out_json, "w", encoding="utf-8") as f:
             json.dump(preds, f)
+        del model
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         return out_json
 
     def profile_efficiency(self, weights_path: Path) -> dict:
@@ -329,6 +344,10 @@ class RfDetrRunner(BaseModelRunner):
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         ms = (time.perf_counter() - t0) * 1000.0 / n_runs
+        del model
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         return {
             "params_m": round(params_m, 2),
             "size_mb": round(size_mb, 2),
