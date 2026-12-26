@@ -7,8 +7,8 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
+from torchvision.ops import batched_nms
 from ultralytics import YOLO
-from ultralytics.utils.ops import non_max_suppression
 
 from src.xai.core import (
     XAIResult,
@@ -142,41 +142,39 @@ class YoloXAIExplainer:
             self.net.eval()
 
             # Step 1: Identify post-NMS detections and their exact pre-NMS anchor indices
+            # (Uses torchvision.ops.batched_nms so it is 100% independent of Ultralytics internal API changes.)
             with torch.no_grad():
                 raw_out = self.net(x_base)
             preds_raw = raw_out[0]  # [1, 4 + nc (+ nm), 8400]
             nm = 32 if self.task == "segment" else 0
-            nms_list = non_max_suppression(
-                preds_raw,
-                conf_thres=conf_thr,
-                iou_thres=iou_nms,
-                nc=self.num_classes,
-                max_det=20,
-            )
-            dets = nms_list[0]
-            if dets is None or len(dets) == 0:
+
+            cls_scores_all = preds_raw[0, 4 : 4 + self.num_classes, :]  # [nc, 8400]
+            max_scores_all, cls_ids_all = cls_scores_all.max(dim=0)  # [8400], [8400]
+            cand_idx = torch.where(max_scores_all >= conf_thr)[0]
+            if len(cand_idx) == 0:
                 return []
 
-            # Match each post-NMS detection back to its exact pre-NMS anchor index
-            cls_scores_all = preds_raw[0, 4 : 4 + self.num_classes, :]  # [nc, 8400]
             cx_all, cy_all, w_all, h_all = preds_raw[0, 0], preds_raw[0, 1], preds_raw[0, 2], preds_raw[0, 3]
-            x1_all, y1_all = cx_all - w_all / 2.0, cy_all - h_all / 2.0
-            x2_all, y2_all = cx_all + w_all / 2.0, cy_all + h_all / 2.0
-            boxes_all = torch.stack([x1_all, y1_all, x2_all, y2_all], dim=1)  # [8400, 4]
+            boxes_all = torch.stack(
+                [cx_all - w_all / 2.0, cy_all - h_all / 2.0, cx_all + w_all / 2.0, cy_all + h_all / 2.0],
+                dim=1,
+            )  # [8400, 4]
 
-            num_to_explain = min(max_detections, len(dets))
-            for det_i in range(num_to_explain):
-                det = dets[det_i]
-                det_box_640 = det[:4]
-                det_conf = float(det[4].item())
-                det_cls = int(det[5].item())
-                box_dist = (boxes_all - det_box_640[None, :]).abs().sum(dim=1)
-                score_diff = (cls_scores_all[det_cls] - det_conf).abs()
-                exact_cands = torch.where(score_diff < 1e-4)[0]
-                if len(exact_cands) > 0:
-                    anchor_idx = int(exact_cands[torch.argmin(box_dist[exact_cands])].item())
-                else:
-                    anchor_idx = int(torch.argmin(score_diff * 10000.0 + box_dist).item())
+            nms_keep = batched_nms(
+                boxes_all[cand_idx],
+                max_scores_all[cand_idx],
+                cls_ids_all[cand_idx],
+                iou_nms,
+            )
+            if len(nms_keep) == 0:
+                return []
+            selected_anchors = cand_idx[nms_keep[:max_detections]]
+
+            for det_i, anchor_t in enumerate(selected_anchors):
+                anchor_idx = int(anchor_t.item())
+                det_box_640 = boxes_all[anchor_idx]
+                det_conf = float(max_scores_all[anchor_idx].item())
+                det_cls = int(cls_ids_all[anchor_idx].item())
 
                 # Step 2: Differentiable forward pass hooking all neck outputs (+ proto for Seg)
                 acts: Dict[str, torch.Tensor] = {}
