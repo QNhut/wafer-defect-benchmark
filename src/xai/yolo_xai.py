@@ -56,6 +56,33 @@ def _xyxy_from_letterbox(
     return out
 
 
+def _extract_yolo_preds_tensor(raw_out, num_classes: int, task: str) -> torch.Tensor:
+    """Recursively unwrap Ultralytics model output (8.0–8.4+, Detect/Segment/Dual) to the [1, C, N] prediction tensor."""
+    cands: List[torch.Tensor] = []
+
+    def _walk(obj):
+        if isinstance(obj, torch.Tensor):
+            if obj.ndim == 3 and obj.shape[0] == 1 and obj.shape[1] >= 4 + num_classes and obj.shape[2] >= 100:
+                cands.append(obj)
+        elif isinstance(obj, (list, tuple)):
+            for item in obj:
+                _walk(item)
+        elif isinstance(obj, dict):
+            for v in obj.values():
+                _walk(v)
+
+    _walk(raw_out)
+    if not cands:
+        raise RuntimeError(f"Không tìm thấy tensor dự đoán [1, C, N] trong output của YOLO (type={type(raw_out)}).")
+
+    expected_c = 4 + num_classes + (32 if task == "segment" else 0)
+    for t in cands:
+        if t.shape[1] == expected_c:
+            return t
+    # Fallback: largest channel count matching >= 4 + num_classes
+    return max(cands, key=lambda t: (t.shape[1], t.shape[2]))
+
+
 class YoloXAIExplainer:
     """Multi-scale Grad-CAM++ (Box Class & Instance Mask) + EigenCAM + C2PSA Attention for Ultralytics YOLO."""
 
@@ -145,8 +172,8 @@ class YoloXAIExplainer:
             # (Uses torchvision.ops.batched_nms so it is 100% independent of Ultralytics internal API changes.)
             with torch.no_grad():
                 raw_out = self.net(x_base)
-            preds_raw = raw_out[0]  # [1, 4 + nc (+ nm), 8400]
-            nm = 32 if self.task == "segment" else 0
+            preds_raw = _extract_yolo_preds_tensor(raw_out, self.num_classes, self.task)  # [1, 4 + nc (+ nm), N]
+            nm = max(0, int(preds_raw.shape[1]) - (4 + self.num_classes)) if self.task == "segment" else 0
 
             cls_scores_all = preds_raw[0, 4 : 4 + self.num_classes, :]  # [nc, 8400]
             max_scores_all, cls_ids_all = cls_scores_all.max(dim=0)  # [8400], [8400]
@@ -204,7 +231,7 @@ class YoloXAIExplainer:
                 for h in hooks:
                     h.remove()
 
-                preds = out[0]  # [1, 4 + nc (+ nm), 8400]
+                preds = _extract_yolo_preds_tensor(out, self.num_classes, self.task)  # [1, 4 + nc (+ nm), N]
                 target_prob = preds[0, 4 + det_cls, anchor_idx]
                 # Use pre-sigmoid logit to prevent sigmoid saturation on high-confidence detections
                 target_score = torch.logit(target_prob.clamp(1e-6, 1.0 - 1e-6))

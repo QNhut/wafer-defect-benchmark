@@ -47,6 +47,27 @@ def _splat_deformable_attention(
     return heatmap, pts_px
 
 
+def _extract_rtdetr_preds_tensor(raw_out, num_classes: int) -> torch.Tensor:
+    """Recursively unwrap Ultralytics RT-DETR output to [1, Q, 4 + nc]."""
+    cands: List[torch.Tensor] = []
+
+    def _walk(obj):
+        if isinstance(obj, torch.Tensor):
+            if obj.ndim == 3 and obj.shape[0] == 1 and obj.shape[2] == 4 + num_classes:
+                cands.append(obj)
+        elif isinstance(obj, (list, tuple)):
+            for item in obj:
+                _walk(item)
+        elif isinstance(obj, dict):
+            for v in obj.values():
+                _walk(v)
+
+    _walk(raw_out)
+    if not cands:
+        raise RuntimeError(f"Không tìm thấy tensor dự đoán [1, Q, {4 + num_classes}] trong output của RT-DETR.")
+    return cands[0]
+
+
 class RtDetrXAIExplainer:
     """Multi-Scale CCFM Grad-CAM++ + MSDeformAttn Cross-Attention Visualization for RT-DETR-L."""
 
@@ -99,7 +120,7 @@ class RtDetrXAIExplainer:
             # Step 1: Forward pass without grad to identify top confident queries
             with torch.no_grad():
                 raw_out = self.net(x_base)
-            preds_raw = raw_out[0]  # [1, 300, 4 + nc], boxes in normalized cxcywh, scores already sigmoided
+            preds_raw = _extract_rtdetr_preds_tensor(raw_out, self.num_classes)  # [1, 300, 4 + nc]
             scores_all = preds_raw[0, :, 4 : 4 + self.num_classes]  # [300, nc]
             max_scores, cls_ids = scores_all.max(dim=-1)
             keep = torch.where(max_scores >= conf_thr)[0]
@@ -167,7 +188,7 @@ class RtDetrXAIExplainer:
                 for h in hooks:
                     h.remove()
 
-                preds = out[0]  # [1, 300, 4 + nc]
+                preds = _extract_rtdetr_preds_tensor(out, self.num_classes)  # [1, 300, 4 + nc]
                 target_prob = preds[0, q_idx, 4 + det_cls]
                 target_score = torch.logit(target_prob.clamp(1e-6, 1.0 - 1e-6))
                 self.net.zero_grad(set_to_none=True)
