@@ -112,6 +112,8 @@ class InnerIoUBboxLoss(BboxLoss):
         target_scores: torch.Tensor,
         target_scores_sum: torch.Tensor,
         fg_mask: torch.Tensor,
+        *args,
+        **kwargs,
     ):
         weight = target_scores.sum(-1)[fg_mask].unsqueeze(-1)
         iou = inner_bbox_iou(

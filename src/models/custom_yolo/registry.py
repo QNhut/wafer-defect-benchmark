@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import inspect
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -140,6 +141,7 @@ def _patched_parse_model(d: dict, ch: int, verbose: bool = True):
 
         n = n_ = max(round(n * depth), 1) if n > 1 else n
 
+        kwargs = {}
         # --- Custom module dispatch ---
         if m in _SAME_CH_MODULES:
             c1 = ch_list[f]
@@ -183,7 +185,7 @@ def _patched_parse_model(d: dict, ch: int, verbose: bool = True):
         elif m is getattr(u_tasks, "Concat", None):
             c2 = sum(ch_list[x] for x in f)
         elif m in detect_modules:
-            args.append([ch_list[x] for x in f])
+            ch_in = [ch_list[x] for x in f]
             if m in {getattr(u_tasks, "Segment", None), getattr(u_tasks, "YOLOESegment", None)}:
                 args[2] = make_divisible(min(args[2], max_channels) * width, 8)
             if m in {
@@ -191,10 +193,20 @@ def _patched_parse_model(d: dict, ch: int, verbose: bool = True):
                 for k in ("Detect", "YOLOEDetect", "Segment", "YOLOESegment", "Pose", "OBB")
             }:
                 m.legacy = legacy
+            # Compatible with both Ultralytics 8.3 Detect(nc, ch) and 8.4+ Detect(nc, reg_max=16, end2end=False, ch=())
+            sig = inspect.signature(m.__init__)
+            if "ch" in sig.parameters:
+                kwargs["ch"] = ch_in
+                if "reg_max" in sig.parameters and "reg_max" in d and len(args) < 2:
+                    kwargs["reg_max"] = d["reg_max"]
+                if "end2end" in sig.parameters and "end2end" in d and len(args) < 3:
+                    kwargs["end2end"] = d["end2end"]
+            else:
+                args.append(ch_in)
         else:
             c2 = ch_list[f]
 
-        m_ = nn.Sequential(*(m(*args) for _ in range(n))) if n > 1 else m(*args)
+        m_ = nn.Sequential(*(m(*args, **kwargs) for _ in range(n))) if n > 1 else m(*args, **kwargs)
         t = str(m)[8:-2].replace("__main__.", "")
         m_.np = sum(x.numel() for x in m_.parameters())
         m_.i, m_.f, m_.type = i, f, t
@@ -263,7 +275,23 @@ def compute_model_stats(yolo_or_model, imgsz: int = 640, device: Optional[str] =
     x = torch.randn(1, 3, imgsz, imgsz, device=dev)
     with torch.no_grad():
         out = net(x)
-    pred_shape = tuple(out[0].shape) if isinstance(out, (list, tuple)) else tuple(out.shape)
+
+    def _first_tensor_shape(obj):
+        if isinstance(obj, torch.Tensor):
+            return tuple(obj.shape)
+        if isinstance(obj, (list, tuple)):
+            for item in obj:
+                res = _first_tensor_shape(item)
+                if res is not None:
+                    return res
+        if isinstance(obj, dict):
+            for v in obj.values():
+                res = _first_tensor_shape(v)
+                if res is not None:
+                    return res
+        return None
+
+    pred_shape = _first_tensor_shape(out)
 
     return {
         "params": int(params),
