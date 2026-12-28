@@ -1,0 +1,22 @@
+name: wavemamba_yolo_det
+family: custom_yolo
+arch_family: wavemamba_yolo
+task: detect
+arch_yaml: configs/models/custom_yolo/arch/wavemamba_yolo.yaml
+pretrained_weights: null
+loss_type: ciou
+imgsz: 640
+epochs: 150
+batch: 16
+lr0: 0.0015
+optimizer: AdamW
+weight_decay: 0.0005
+warmup_epochs: 3.0
+cos_lr: true
+cache: ram
+patience: 30
+workers: 4
+xai_target_types:
+  - CHDWT
+  - GLaM
+  - LWGA
