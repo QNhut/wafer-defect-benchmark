@@ -41,7 +41,9 @@ def _transfer_compatible_weights(model: YOLO, pretrained_path: str) -> int:
 
 
 def _reattach_loss_callback(trainer, loss_type: Optional[str], inner_ratio: Optional[float]) -> None:
-    attach_custom_loss(trainer.model, loss_type=loss_type, inner_iou_ratio=inner_ratio)
+    model = getattr(trainer, "model", None)
+    if isinstance(model, torch.nn.Module):
+        attach_custom_loss(model, loss_type=loss_type, inner_iou_ratio=inner_ratio)
 
 
 class CustomYoloRunner(YoloRunner):
@@ -66,10 +68,10 @@ class CustomYoloRunner(YoloRunner):
         inner_ratio = self.model_cfg.get("inner_iou_ratio")
         attach_custom_loss(model.model, loss_type=loss_type, inner_iou_ratio=inner_ratio)
 
-        # Ensure custom loss remains attached inside Ultralytics DetectionTrainer
+        # Ensure custom loss remains attached inside Ultralytics DetectionTrainer (after setup_model)
         from functools import partial
         model.add_callback(
-            "on_pretrain_routine_start",
+            "on_train_start",
             partial(_reattach_loss_callback, loss_type=loss_type, inner_ratio=inner_ratio),
         )
         return model
