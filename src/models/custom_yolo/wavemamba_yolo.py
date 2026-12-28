@@ -153,7 +153,7 @@ class SS2D(nn.Module):
         dt_row = dt.permute(0, 2, 1, 3).reshape(b * h, c, w)
         bg_row = b_gate.permute(0, 2, 1, 3).reshape(b * h, c, w)
         cg_row = c_gate.permute(0, 2, 1, 3).reshape(b * h, c, w)
-        y_lr = _selective_scan_1d_pure(x_row, dt_row, bg_row, cg_row).view(b, h, c, w).permute(0, 2, 1, 3)
+        y_lr = _selective_scan_1d_pure(x_row, dt_row, bg_row, cg_row).reshape(b, h, c, w).permute(0, 2, 1, 3)
 
         # 2. Right -> Left along W
         y_rl = (
@@ -161,7 +161,7 @@ class SS2D(nn.Module):
                 x_row.flip(-1), dt_row.flip(-1), bg_row.flip(-1), cg_row.flip(-1)
             )
             .flip(-1)
-            .view(b, h, c, w)
+            .reshape(b, h, c, w)
             .permute(0, 2, 1, 3)
         )
 
@@ -170,7 +170,7 @@ class SS2D(nn.Module):
         dt_col = dt.permute(0, 3, 1, 2).reshape(b * w, c, h)
         bg_col = b_gate.permute(0, 3, 1, 2).reshape(b * w, c, h)
         cg_col = c_gate.permute(0, 3, 1, 2).reshape(b * w, c, h)
-        y_tb = _selective_scan_1d_pure(x_col, dt_col, bg_col, cg_col).view(b, w, c, h).permute(0, 2, 3, 1)
+        y_tb = _selective_scan_1d_pure(x_col, dt_col, bg_col, cg_col).reshape(b, w, c, h).permute(0, 2, 3, 1)
 
         # 4. Bottom -> Top along H
         y_bt = (
@@ -178,7 +178,7 @@ class SS2D(nn.Module):
                 x_col.flip(-1), dt_col.flip(-1), bg_col.flip(-1), cg_col.flip(-1)
             )
             .flip(-1)
-            .view(b, w, c, h)
+            .reshape(b, w, c, h)
             .permute(0, 2, 3, 1)
         )
 

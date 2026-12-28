@@ -81,11 +81,11 @@ class RFCBAMConv(nn.Module):
         b, c, h, w = x.shape
         x_cbam = self.sa(self.ca(x))
 
-        rf_feat = self.get_rf_feat(x_cbam).view(b, c, self.k * self.k, h, w)
-        rf_w = F.softmax(self.rf_attn(x_cbam).view(b, c, self.k * self.k, h, w), dim=2)
-        weighted = (rf_feat * rf_w).view(b, c, self.k, self.k, h, w)
+        rf_feat = self.get_rf_feat(x_cbam).reshape(b, c, self.k * self.k, h, w)
+        rf_w = F.softmax(self.rf_attn(x_cbam).reshape(b, c, self.k * self.k, h, w), dim=2)
+        weighted = (rf_feat * rf_w).reshape(b, c, self.k, self.k, h, w)
         # Rearrange into [B, C, H*k, W*k] so k-strided conv aggregates each local receptive field cleanly
-        rearranged = weighted.permute(0, 1, 4, 2, 5, 3).contiguous().view(b, c, h * self.k, w * self.k)
+        rearranged = weighted.permute(0, 1, 4, 2, 5, 3).contiguous().reshape(b, c, h * self.k, w * self.k)
         return self.out_conv(rearranged)
 
 

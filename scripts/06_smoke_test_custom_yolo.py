@@ -135,13 +135,15 @@ def test_single_model(
         torch.save({"model": ckpt_copy, "epoch": 0}, tmp_ckpt)
         reloaded = _YOLO(str(tmp_ckpt))
         reloaded.model.fuse()
-        # Verify AMP autocast forward (bfloat16 on CPU, float16 on CUDA)
+        # Verify channels_last (NHWC) + AMP autocast forward (exact Ultralytics 8.4+ CUDA path!)
+        reloaded.model = reloaded.model.to(device=dev, memory_format=torch.channels_last)
         amp_dtype = torch.float16 if dev.type == "cuda" else torch.bfloat16
+        x_nhwc = torch.randn(1, 3, imgsz, imgsz, device=dev).to(memory_format=torch.channels_last)
         with torch.no_grad(), torch.amp.autocast(device_type=dev.type, dtype=amp_dtype):
-            _ = reloaded.model.to(dev)(torch.randn(1, 3, imgsz, imgsz, device=dev))
+            _ = reloaded.model(x_nhwc)
     finally:
         tmp_ckpt.unlink(missing_ok=True)
-    print(f"  [3/4] Custom Layers + Pickle/Save/Reload + Fuse + AMP Verified: {expected_types}")
+    print(f"  [3/4] Custom Layers + Pickle/Save/Reload + Fuse + channels_last + AMP Verified: {expected_types}")
 
     # 4. XAI smoke test on a real wafer test image
     net.eval()

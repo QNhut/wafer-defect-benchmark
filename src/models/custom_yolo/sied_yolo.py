@@ -81,16 +81,18 @@ class DynamicConv2d(nn.Module):
         self.relu = nn.ReLU(inplace=True)
         self.fc2 = nn.Linear(mid_c, self.num_kernels, bias=True)
 
+        # Store K kernels as 2D [K, C2 * (C1//g) * k * k] so PyTorch channels_last (4D-only) never fails
         self.weight = nn.Parameter(
-            torch.empty(self.num_kernels, self.c2, self.c1 // self.g, self.k, self.k)
+            torch.empty(self.num_kernels, self.c2 * (self.c1 // self.g) * self.k * self.k)
         )
         self.bn = nn.BatchNorm2d(self.c2)
         self.act = nn.SiLU(inplace=True) if act else nn.Identity()
         self._reset_parameters()
 
     def _reset_parameters(self) -> None:
+        w_view = self.weight.view(self.num_kernels, self.c2, self.c1 // self.g, self.k, self.k)
         for i in range(self.num_kernels):
-            nn.init.kaiming_uniform_(self.weight[i], a=math.sqrt(5))
+            nn.init.kaiming_uniform_(w_view[i], a=math.sqrt(5))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         b, c, h, w = x.shape
@@ -99,12 +101,12 @@ class DynamicConv2d(nn.Module):
         attn = self.fc2(self.relu(self.fc1(pooled))) / max(self.temperature, 1e-6)
         attn = F.softmax(attn, dim=-1)  # [B, K]
 
-        # Aggregate K kernels per sample (AMP FP16/BF16-safe): [B, C2, C1//g, k, k]
+        # Aggregate K kernels per sample (AMP FP16/BF16 & channels_last safe): [B * C2, C1//g, k, k]
         w_bank = self.weight.to(dtype=x.dtype)
-        agg_weight = torch.einsum("bk,koihw->boihw", attn.to(dtype=x.dtype), w_bank).reshape(
+        agg_weight = torch.mm(attn.to(dtype=x.dtype), w_bank).reshape(
             b * self.c2, self.c1 // self.g, self.k, self.k
         )
-        x_grouped = x.reshape(1, b * c, h, w)
+        x_grouped = x.contiguous().reshape(1, b * c, h, w)
         out = F.conv2d(
             x_grouped,
             agg_weight,
