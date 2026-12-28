@@ -118,12 +118,30 @@ def test_single_model(
         f"loss_total={float(loss_total.item()):.4f} | grad_tensors={grad_nonzero}/{total_params_tensors}"
     )
 
-    # 3. Verify custom layers present
+    # 3. Verify custom layers present + checkpoint pickle/deepcopy/fuse round-trip + AMP autocast
     expected_types = mcfg.get("xai_target_types", [])
     present_types = {m.__class__.__name__ for m in net.model}
     missing = [t for t in expected_types if t not in present_types]
     assert not missing, f"Missing expected custom layer types: {missing}"
-    print(f"  [3/4] Custom Layers Verified: {expected_types}")
+
+    # Verify pickling (torch.save) & reload (what Ultralytics does at end of every epoch on Kaggle!)
+    from copy import deepcopy
+    from ultralytics import YOLO as _YOLO
+
+    with tempfile.NamedTemporaryFile(suffix=".pt", delete=False) as tf:
+        tmp_ckpt = Path(tf.name)
+    try:
+        ckpt_copy = deepcopy(net).cpu().eval()
+        torch.save({"model": ckpt_copy, "epoch": 0}, tmp_ckpt)
+        reloaded = _YOLO(str(tmp_ckpt))
+        reloaded.model.fuse()
+        # Verify AMP autocast forward (bfloat16 on CPU, float16 on CUDA)
+        amp_dtype = torch.float16 if dev.type == "cuda" else torch.bfloat16
+        with torch.no_grad(), torch.amp.autocast(device_type=dev.type, dtype=amp_dtype):
+            _ = reloaded.model.to(dev)(torch.randn(1, 3, imgsz, imgsz, device=dev))
+    finally:
+        tmp_ckpt.unlink(missing_ok=True)
+    print(f"  [3/4] Custom Layers + Pickle/Save/Reload + Fuse + AMP Verified: {expected_types}")
 
     # 4. XAI smoke test on a real wafer test image
     net.eval()

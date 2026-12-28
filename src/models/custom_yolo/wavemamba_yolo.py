@@ -104,7 +104,7 @@ def _selective_scan_1d_pure(u: torch.Tensor, dt: torch.Tensor, b_gate: torch.Ten
     Returns:
         [N, C, L] scanned sequence
     """
-    decay = torch.exp(-F.softplus(dt).clamp(min=1e-4, max=10.0))
+    decay = torch.exp(-F.softplus(dt.float()).clamp(min=1e-4, max=10.0)).to(dtype=u.dtype)
     bu = b_gate * u
     seq_len = u.shape[-1]
     h = torch.zeros_like(u[..., 0])
@@ -182,7 +182,7 @@ class SS2D(nn.Module):
             .permute(0, 2, 3, 1)
         )
 
-        w4 = F.softmax(self.dir_weights, dim=0)
+        w4 = F.softmax(self.dir_weights, dim=0).to(dtype=y_lr.dtype)
         return w4[0] * y_lr + w4[1] * y_rl + w4[2] * y_tb + w4[3] * y_bt
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

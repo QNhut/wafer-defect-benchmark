@@ -18,7 +18,7 @@ import ultralytics.nn.tasks as u_tasks
 from ultralytics import YOLO
 from ultralytics.nn.tasks import LOGGER, colorstr, make_divisible
 
-from src.models.custom_yolo.losses import attach_custom_loss
+from src.models.custom_yolo.losses import CustomCriterionFactory, attach_custom_loss
 from src.models.custom_yolo.sied_yolo import DAA, DyC_Bottleneck, DyC_C2f, DynamicConv2d
 from src.models.custom_yolo.sod_yolo import BSSI_Fusion, C2f_RFCBAM, RFCBAMConv, SPDConv
 from src.models.custom_yolo.wavemamba_yolo import CHDWT, GLaM, HaarDWT2d, LWGA, PMConv, SS2D
@@ -216,6 +216,9 @@ def register_custom_modules(verbose: bool = False) -> Dict[str, type]:
     for name, cls in CUSTOM_MODULES.items():
         setattr(u_tasks, name, cls)
         setattr(u_modules, name, cls)
+
+    if hasattr(torch.serialization, "add_safe_globals"):
+        torch.serialization.add_safe_globals([*CUSTOM_MODULES.values(), CustomCriterionFactory])
 
     if not _REGISTERED:
         _ORIG_PARSE_MODEL = u_tasks.parse_model

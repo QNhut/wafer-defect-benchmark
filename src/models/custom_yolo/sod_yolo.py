@@ -165,6 +165,6 @@ class BSSI_Fusion(nn.Module):
             p = proj(feat)
             if p.shape[2:] != target_hw:
                 p = F.interpolate(p, size=target_hw, mode="bilinear", align_corners=False)
-            term = norm_w[idx] * p
+            term = norm_w[idx].to(dtype=p.dtype) * p
             fused = term if fused is None else fused + term
         return self.refine(fused)

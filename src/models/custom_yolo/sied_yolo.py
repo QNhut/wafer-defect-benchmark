@@ -99,8 +99,9 @@ class DynamicConv2d(nn.Module):
         attn = self.fc2(self.relu(self.fc1(pooled))) / max(self.temperature, 1e-6)
         attn = F.softmax(attn, dim=-1)  # [B, K]
 
-        # Aggregate K kernels per sample: [B, C2, C1//g, k, k]
-        agg_weight = torch.einsum("bk,koihw->boihw", attn, self.weight).reshape(
+        # Aggregate K kernels per sample (AMP FP16/BF16-safe): [B, C2, C1//g, k, k]
+        w_bank = self.weight.to(dtype=x.dtype)
+        agg_weight = torch.einsum("bk,koihw->boihw", attn.to(dtype=x.dtype), w_bank).reshape(
             b * self.c2, self.c1 // self.g, self.k, self.k
         )
         x_grouped = x.reshape(1, b * c, h, w)

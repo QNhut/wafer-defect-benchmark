@@ -6,6 +6,7 @@ Attached cleanly at runtime via `attach_custom_loss()` without modifying Ultraly
 from __future__ import annotations
 
 import math
+import types
 from typing import Optional
 
 import torch
@@ -34,6 +35,9 @@ def inner_bbox_iou(
         => inner_ciou = CIoU + (IoU_inner - IoU)
     """
     ratio = float(max(0.5, min(1.5, ratio)))
+    orig_dtype = box1.dtype
+    box1 = box1.float()
+    box2 = box2.float()
 
     if xywh:
         b1_x, b1_y, b1_w, b1_h = box1.chunk(4, -1)
@@ -77,7 +81,7 @@ def inner_bbox_iou(
     inner_iou = inner_inter / inner_union
 
     if not CIoU:
-        return inner_iou
+        return inner_iou.to(orig_dtype)
 
     # CIoU geometric penalty on original boxes
     cw = b1_x2.maximum(b2_x2) - b1_x1.minimum(b2_x1)
@@ -88,7 +92,7 @@ def inner_bbox_iou(
     with torch.no_grad():
         alpha = v / (v - iou + (1.0 + eps))
     ciou = iou - (rho2 / c2 + v * alpha)
-    return ciou + (inner_iou - iou)
+    return (ciou + (inner_iou - iou)).to(orig_dtype)
 
 
 class InnerIoUBboxLoss(BboxLoss):
@@ -153,12 +157,28 @@ class CustomDetectionLoss(v8DetectionLoss):
             ).to(self.device)
 
 
+class CustomCriterionFactory:
+    """Top-level picklable callable replacing `DetectionModel.init_criterion` cleanly across torch.save/load."""
+
+    def __init__(self, model: nn.Module, loss_type: str = "inner_ciou", inner_iou_ratio: float = 0.75):
+        self.model = model
+        self.loss_type = str(loss_type)
+        self.inner_iou_ratio = float(inner_iou_ratio)
+
+    def __call__(self):
+        return CustomDetectionLoss(
+            self.model,
+            loss_type=self.loss_type,
+            inner_iou_ratio=self.inner_iou_ratio,
+        )
+
+
 def attach_custom_loss(
     detection_model: nn.Module,
     loss_type: Optional[str] = None,
     inner_iou_ratio: Optional[float] = None,
 ) -> nn.Module:
-    """Attach a custom loss factory to an Ultralytics DetectionModel instance at runtime.
+    """Attach a picklable custom loss factory to an Ultralytics DetectionModel instance at runtime.
 
     Reads defaults from `detection_model.yaml` (e.g. `loss_type`, `inner_iou_ratio`) when not explicitly given.
     """
@@ -171,16 +191,13 @@ def attach_custom_loss(
     if resolved_type not in ("inner_ciou", "inner_iou"):
         return detection_model
 
-    def _custom_init_criterion():
-        return CustomDetectionLoss(
-            detection_model,
-            loss_type=resolved_type,
-            inner_iou_ratio=resolved_ratio,
-        )
-
-    detection_model.init_criterion = _custom_init_criterion
     detection_model._custom_loss_cfg = {
         "loss_type": resolved_type,
         "inner_iou_ratio": resolved_ratio,
     }
+    detection_model.init_criterion = CustomCriterionFactory(
+        detection_model,
+        loss_type=resolved_type,
+        inner_iou_ratio=resolved_ratio,
+    )
     return detection_model

@@ -40,6 +40,10 @@ def _transfer_compatible_weights(model: YOLO, pretrained_path: str) -> int:
         return 0
 
 
+def _reattach_loss_callback(trainer, loss_type: Optional[str], inner_ratio: Optional[float]) -> None:
+    attach_custom_loss(trainer.model, loss_type=loss_type, inner_iou_ratio=inner_ratio)
+
+
 class CustomYoloRunner(YoloRunner):
     """Runner for custom YAML-defined YOLO architectures with custom losses."""
 
@@ -63,10 +67,11 @@ class CustomYoloRunner(YoloRunner):
         attach_custom_loss(model.model, loss_type=loss_type, inner_iou_ratio=inner_ratio)
 
         # Ensure custom loss remains attached inside Ultralytics DetectionTrainer
-        def _on_pretrain_start(trainer):
-            attach_custom_loss(trainer.model, loss_type=loss_type, inner_iou_ratio=inner_ratio)
-
-        model.add_callback("on_pretrain_routine_start", _on_pretrain_start)
+        from functools import partial
+        model.add_callback(
+            "on_pretrain_routine_start",
+            partial(_reattach_loss_callback, loss_type=loss_type, inner_ratio=inner_ratio),
+        )
         return model
 
     def train(self, clean_root: Path, train_root: Path) -> Path:
@@ -102,6 +107,7 @@ class CustomYoloRunner(YoloRunner):
             name="ultralytics_train",
             exist_ok=True,
             pretrained=False,
+            device=self.model_cfg.get("device", 0 if torch.cuda.is_available() else "cpu"),
             **aug_kwargs,
         )
 
