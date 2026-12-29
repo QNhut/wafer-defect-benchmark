@@ -36,6 +36,8 @@ class DAA(nn.Module):
 
         self.gn_h = nn.GroupNorm(num_groups=num_groups, num_channels=self.c1)
         self.gn_w = nn.GroupNorm(num_groups=num_groups, num_channels=self.c1)
+        # Residual LayerScale: preserves 100% pretrained backbone signal at Epoch 0 instead of 0.25^4 attenuation
+        self.gamma = nn.Parameter(torch.full((1, self.c1, 1, 1), 0.1))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # Horizontal axis (along H): [B, C, H, 1] -> [B, C, H]
@@ -46,7 +48,7 @@ class DAA(nn.Module):
         x_w = self.pool_w(x).squeeze(-2)
         att_w = torch.sigmoid(self.gn_w(self.conv_w(x_w))).unsqueeze(-2)  # [B, C, 1, W]
 
-        return x * att_h * att_w
+        return x + self.gamma.to(dtype=x.dtype) * (x * att_h * att_w)
 
 
 class DynamicConv2d(nn.Module):

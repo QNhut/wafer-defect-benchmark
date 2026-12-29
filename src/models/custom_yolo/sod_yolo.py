@@ -18,40 +18,42 @@ from ultralytics.nn.modules.conv import Conv
 
 
 class _ChannelAttention(nn.Module):
-    """CBAM Channel Attention branch."""
+    """CBAM Channel Attention branch (deterministic CUDA-safe via amax/mean)."""
 
     def __init__(self, channels: int, reduction: int = 8):
         super().__init__()
         mid = max(channels // reduction, 8)
-        self.avg_pool = nn.AdaptiveAvgPool2d(1)
-        self.max_pool = nn.AdaptiveMaxPool2d(1)
         self.mlp = nn.Sequential(
             nn.Conv2d(channels, mid, 1, bias=False),
             nn.ReLU(inplace=True),
             nn.Conv2d(mid, channels, 1, bias=False),
         )
+        self.gamma = nn.Parameter(torch.full((1, channels, 1, 1), 0.1))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        att = torch.sigmoid(self.mlp(self.avg_pool(x)) + self.mlp(self.max_pool(x)))
-        return x * att
+        avg_p = x.mean(dim=(2, 3), keepdim=True)
+        max_p = x.amax(dim=(2, 3), keepdim=True)
+        att = torch.sigmoid(self.mlp(avg_p) + self.mlp(max_p))
+        return x + self.gamma.to(dtype=x.dtype) * (x * att)
 
 
 class _SpatialAttention(nn.Module):
-    """CBAM Spatial Attention branch."""
+    """CBAM Spatial Attention branch with residual preservation."""
 
     def __init__(self, kernel_size: int = 7):
         super().__init__()
         self.conv = nn.Conv2d(2, 1, kernel_size=kernel_size, padding=kernel_size // 2, bias=False)
+        self.gamma = nn.Parameter(torch.tensor(0.1))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         avg_out = x.mean(dim=1, keepdim=True)
-        max_out, _ = x.max(dim=1, keepdim=True)
+        max_out = x.amax(dim=1, keepdim=True)
         att = torch.sigmoid(self.conv(torch.cat([avg_out, max_out], dim=1)))
-        return x * att
+        return x + self.gamma.to(dtype=x.dtype) * (x * att)
 
 
 class RFCBAMConv(nn.Module):
-    """Receptive-Field Attention + CBAM Convolution (RFCBAMConv)."""
+    """Receptive-Field Attention + CBAM Convolution (variance-preserving & residual-safe)."""
 
     def __init__(self, c1: int, c2: int, k: int = 3, s: int = 1):
         super().__init__()
@@ -76,17 +78,19 @@ class RFCBAMConv(nn.Module):
 
         # Collapse receptive-field map [B, C1, k*H, k*W] -> [B, C2, H/s, W/s]
         self.out_conv = Conv(self.c1, self.c2, k=self.k, s=self.k * self.s, p=0)
+        self.add = self.c1 == self.c2 and self.s == 1
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         b, c, h, w = x.shape
         x_cbam = self.sa(self.ca(x))
 
         rf_feat = self.get_rf_feat(x_cbam).reshape(b, c, self.k * self.k, h, w)
-        rf_w = F.softmax(self.rf_attn(x_cbam).reshape(b, c, self.k * self.k, h, w), dim=2)
+        # Multiply softmax weights by k*k so mean weight = 1.0 (prevents 9x activation shrinkage!)
+        rf_w = F.softmax(self.rf_attn(x_cbam).reshape(b, c, self.k * self.k, h, w), dim=2) * float(self.k * self.k)
         weighted = (rf_feat * rf_w).reshape(b, c, self.k, self.k, h, w)
-        # Rearrange into [B, C, H*k, W*k] so k-strided conv aggregates each local receptive field cleanly
         rearranged = weighted.permute(0, 1, 4, 2, 5, 3).contiguous().reshape(b, c, h * self.k, w * self.k)
-        return self.out_conv(rearranged)
+        out = self.out_conv(rearranged)
+        return x + out if self.add else out
 
 
 class _RFCBAM_Bottleneck(nn.Module):
