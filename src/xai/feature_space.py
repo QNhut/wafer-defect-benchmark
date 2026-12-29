@@ -129,8 +129,11 @@ def _extract_embeddings_single_ckpt(
     embeddings: List[np.ndarray] = []
     labels: List[int] = []
 
-    if family in ("yolo", "rtdetr"):
-        wrapper = YOLO(str(ckpt_path)) if family == "yolo" else RTDETR(str(ckpt_path))
+    if family in ("yolo", "custom_yolo", "rtdetr"):
+        if family == "custom_yolo":
+            from src.models.custom_yolo.registry import register_custom_modules
+            register_custom_modules()
+        wrapper = YOLO(str(ckpt_path)) if family in ("yolo", "custom_yolo") else RTDETR(str(ckpt_path))
         net = wrapper.model.to(device).eval()
         head = net.model[-1]
         head_f = list(head.f) if isinstance(head.f, (list, tuple)) else [int(head.f)]
@@ -153,7 +156,7 @@ def _extract_embeddings_single_ckpt(
                     im_rgb = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2RGB)
                     oh, ow = im_rgb.shape[:2]
 
-                    if family == "yolo":
+                    if family in ("yolo", "custom_yolo"):
                         padded, ratio, (pad_l, pad_t), _ = _letterbox_image(im_rgb, imgsz)
                         x = torch.from_numpy(padded).permute(2, 0, 1).float().unsqueeze(0).to(device) / 255.0
                     else:
@@ -168,7 +171,7 @@ def _extract_embeddings_single_ckpt(
 
                     for ann in gt_by_img.get(int(info["id"]), []):
                         bx, by, bw, bh = ann["bbox"]
-                        if family == "yolo":
+                        if family in ("yolo", "custom_yolo"):
                             x1n = (bx * ratio + pad_l) / imgsz
                             y1n = (by * ratio + pad_t) / imgsz
                             x2n = ((bx + bw) * ratio + pad_l) / imgsz

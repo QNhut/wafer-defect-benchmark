@@ -159,6 +159,9 @@ def run_xai_for_experiment(
 
     if family == "yolo":
         explainer = YoloXAIExplainer(weights_path=ckpt, model_name=model_name, task=task, device=device)
+    elif family == "custom_yolo":
+        from src.xai.custom_yolo_xai import CustomYoloXAIExplainer
+        explainer = CustomYoloXAIExplainer(weights_path=ckpt, model_name=model_name, task=task, device=device)
     elif family == "rtdetr":
         explainer = RtDetrXAIExplainer(weights_path=ckpt, model_name=model_name, device=device)
     elif family == "rcnn":
