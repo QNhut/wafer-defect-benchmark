@@ -1,3 +1,4 @@
+from functools import partial
 import json
 import time
 from pathlib import Path
@@ -10,7 +11,9 @@ from torch.utils.data import DataLoader
 import torchvision
 from torchvision.models.detection.anchor_utils import AnchorGenerator
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+from torchvision.models.detection.fcos import FCOSHead
 from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
+from torchvision.models.detection.retinanet import RetinaNetClassificationHead
 from torchvision.models.detection.rpn import RPNHead
 from pycocotools import mask as mask_utils
 from tqdm import tqdm
@@ -50,11 +53,40 @@ def _build_torchvision_rcnn(
         model.roi_heads.box_predictor = FastRCNNPredictor(in_f, num_classes_with_bg)
         in_m = model.roi_heads.mask_predictor.conv5_mask.in_channels
         model.roi_heads.mask_predictor = MaskRCNNPredictor(in_m, 256, num_classes_with_bg)
+    elif arch == "retinanet_resnet50_fpn_v2":
+        weights = torchvision.models.detection.RetinaNet_ResNet50_FPN_V2_Weights.DEFAULT if pretrained else None
+        model = torchvision.models.detection.retinanet_resnet50_fpn_v2(
+            weights=weights,
+            min_size=min_size,
+            max_size=max_size,
+        )
+        num_anchors = model.head.classification_head.num_anchors
+        in_ch = model.backbone.out_channels
+        model.head.classification_head = RetinaNetClassificationHead(
+            in_channels=in_ch,
+            num_anchors=num_anchors,
+            num_classes=num_classes_with_bg,
+            norm_layer=partial(torch.nn.GroupNorm, 32),
+        )
+    elif arch == "fcos_resnet50_fpn":
+        weights = torchvision.models.detection.FCOS_ResNet50_FPN_Weights.DEFAULT if pretrained else None
+        model = torchvision.models.detection.fcos_resnet50_fpn(
+            weights=weights,
+            min_size=min_size,
+            max_size=max_size,
+        )
+        num_anchors = model.head.classification_head.num_anchors
+        in_ch = model.backbone.out_channels
+        model.head = FCOSHead(
+            in_channels=in_ch,
+            num_anchors=num_anchors,
+            num_classes=num_classes_with_bg,
+        )
     else:
-        raise ValueError(f"Kiến trúc R-CNN chưa hỗ trợ: {arch}")
+        raise ValueError(f"Kiến trúc Torchvision Detection chưa hỗ trợ: {arch}")
 
-    # Tùy chỉnh FPN anchor_generator để bổ sung scale nhỏ (16px) cho ảnh 224x224 & lỗi mảnh SCRATCH
-    if anchor_sizes:
+    # Tùy chỉnh FPN anchor_generator (chỉ áp dụng cho họ 2-stage R-CNN có RPN)
+    if anchor_sizes and hasattr(model, "rpn"):
         sizes_tuple = tuple(tuple(int(s) for s in lvl) for lvl in anchor_sizes)
         aspect_ratios = ((0.5, 1.0, 2.0),) * len(sizes_tuple)
         old_num_anchors = model.rpn.anchor_generator.num_anchors_per_location()[0]

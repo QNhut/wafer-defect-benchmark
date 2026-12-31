@@ -2,12 +2,15 @@ from src.models.yolo_runner import YoloRunner
 from src.models.rtdetr_runner import RtDetrRunner
 from src.models.rfdetr_runner import RfDetrRunner
 from src.models.rcnn_runner import RcnnRunner
+from src.models.yoloworld_runner import YoloWorldRunner
 
 RUNNER_REGISTRY = {
     "yolo": YoloRunner,
     "rtdetr": RtDetrRunner,
     "rfdetr": RfDetrRunner,
     "rcnn": RcnnRunner,
+    "onestage": RcnnRunner,       # RetinaNet (Anchor-based) & FCOS (Anchor-free) trong torchvision
+    "openvocab": YoloWorldRunner, # YOLO-World v2 (Open-Vocabulary / Vision-Language)
 }
 
 

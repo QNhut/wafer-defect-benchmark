@@ -1,0 +1,24 @@
+name: yoloworld_s_det
+family: openvocab
+task: detect
+weights: yolov8s-worldv2.pt
+imgsz: 640
+epochs: 100
+patience: 25
+batch: 16
+optimizer: AdamW
+lr0: 0.001
+weight_decay: 0.0005
+warmup_epochs: 3.0
+cos_lr: true
+cache: false
+workers: 4
+eval_zeroshot_before_train: true
+text_prompts:
+  - "wafer block etch defect"
+  - "wafer coating bad defect"
+  - "wafer particle defect"
+  - "wafer PIQ particle defect"
+  - "wafer PO contamination defect"
+  - "wafer scratch defect"
+  - "wafer SEZ burnt defect"

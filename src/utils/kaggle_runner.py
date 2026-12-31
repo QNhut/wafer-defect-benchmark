@@ -114,7 +114,7 @@ def cleanup_run_artifacts(run_dir: Path, keep_last_ckpt: bool = False) -> None:
             if tmp_dir.is_dir():
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    for sub_name in ("ultralytics_train", "rtdetr_train"):
+    for sub_name in ("ultralytics_train", "rtdetr_train", "yoloworld_train"):
         sub_dir = run_dir / sub_name
         if not sub_dir.is_dir():
             continue
@@ -147,6 +147,8 @@ def train_dataset_model(
     epochs: Optional[int] = None,
     patience: Optional[int] = None,
     batch: Optional[int] = None,
+    seed: Optional[int] = None,
+    stage_name: Optional[str] = None,
     skip_if_done: bool = True,
     cleanup_temp: bool = True,
     keep_last_ckpt: bool = False,
@@ -167,8 +169,9 @@ def train_dataset_model(
         acfg = yaml.safe_load(f)
 
     imgsz = int(mcfg.get("imgsz", base_cfg.get("imgsz", 640)))
-    seed = int(base_cfg.get("seed", 42))
-    run_name = f"{mcfg['name']}__{acfg['name']}__{imgsz}__s{seed}"
+    resolved_seed = int(seed if seed is not None else base_cfg.get("seed", 42))
+    resolved_aug_name = str(stage_name).strip() if stage_name else acfg["name"]
+    run_name = f"{mcfg['name']}__{resolved_aug_name}__{imgsz}__s{resolved_seed}"
     run_dir = Path(exp_root) / run_name
 
     if skip_if_done and (run_dir / "metrics_test.json").is_file():
@@ -189,6 +192,10 @@ def train_dataset_model(
         cmd.extend(["--patience", str(patience)])
     if batch is not None:
         cmd.extend(["--batch", str(batch)])
+    if seed is not None:
+        cmd.extend(["--seed", str(resolved_seed)])
+    if stage_name:
+        cmd.extend(["--stage-name", resolved_aug_name])
 
     print("\n" + "=" * 72)
     print(">> Running:", " ".join(cmd))
